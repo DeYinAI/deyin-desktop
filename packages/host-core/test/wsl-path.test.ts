@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { toWslPath, windowsSpawnCwd, wslUncDistro } from "../src/host/wsl-path.js";
+import { toWslPath, windowsSpawnCwd, wslTerminalSpawn, wslUncDistro } from "../src/host/wsl-path.js";
 
 test("toWslPath converts WSL UNC paths to distro-local paths", () => {
   assert.equal(toWslPath("\\\\wsl.localhost\\Ubuntu-22.04\\home\\user\\proj"), "/home/user/proj");
@@ -34,4 +34,17 @@ test("windowsSpawnCwd rejects directories CreateProcess cannot use", () => {
   assert.equal(windowsSpawnCwd("/home/user"), fallback);
   // A real Windows directory is usable as-is.
   assert.equal(windowsSpawnCwd("C:\\Users\\User\\proj"), "C:\\Users\\User\\proj");
+});
+
+test("wslTerminalSpawn maps UNC cwd to a Windows launch dir plus in-distro cd", () => {
+  const unc = "\\\\wsl.localhost\\Ubuntu-22.04\\home\\user\\proj";
+  const { spawnCwd, initialCd } = wslTerminalSpawn(unc);
+  assert.notEqual(spawnCwd, unc);
+  assert.equal(initialCd, "/home/user/proj");
+});
+
+test("wslTerminalSpawn maps Windows drive cwd to /mnt for post-spawn cd", () => {
+  const { spawnCwd, initialCd } = wslTerminalSpawn("C:\\Users\\User\\proj");
+  assert.equal(spawnCwd, "C:\\Users\\User\\proj");
+  assert.equal(initialCd, "/mnt/c/Users/User/proj");
 });
