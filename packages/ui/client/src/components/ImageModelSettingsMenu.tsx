@@ -107,7 +107,10 @@ export function ImageModelSettingsMenu({
         </select>
       </label>
       <label className="image-settings__field">
-        <span>Steps ({draft.numSteps ?? 20})</span>
+        <span className="image-settings__label">
+          Steps
+          <output className="image-settings__value">{draft.numSteps ?? 20}</output>
+        </span>
         <input
           type="range"
           min={1}
@@ -118,7 +121,10 @@ export function ImageModelSettingsMenu({
         />
       </label>
       <label className="image-settings__field">
-        <span>Guidance ({draft.guidance ?? 7.5})</span>
+        <span className="image-settings__label">
+          Guidance
+          <output className="image-settings__value">{draft.guidance ?? 7.5}</output>
+        </span>
         <input
           type="range"
           min={5}
@@ -132,6 +138,7 @@ export function ImageModelSettingsMenu({
         <span>Seed (optional)</span>
         <input
           type="number"
+          className="input"
           placeholder="Random"
           value={seedText}
           onChange={(e) => setSeedText(e.target.value)}
@@ -140,16 +147,17 @@ export function ImageModelSettingsMenu({
       <label className="image-settings__field image-settings__field--area">
         <span>Negative prompt</span>
         <textarea
+          className="input"
           rows={3}
           value={draft.negativePrompt ?? ""}
           onChange={(e) => setDraft((d: ImageModelParams) => ({ ...d, negativePrompt: e.target.value }))}
         />
       </label>
       <div className="image-settings__actions">
-        <button type="button" className="menu__item" onClick={resetDefaults}>
+        <button type="button" className="btn btn--ghost btn--small" onClick={resetDefaults}>
           Reset defaults
         </button>
-        <button type="button" className="menu__item menu__item--active" onClick={commit}>
+        <button type="button" className="btn btn--primary btn--small" onClick={commit}>
           Apply
         </button>
       </div>

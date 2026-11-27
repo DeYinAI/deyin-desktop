@@ -159,18 +159,24 @@ export function VideoModelSettingsMenu({
       {draft.size ? (
         <label className="image-settings__field">
           <span>Resolution</span>
-          <input className="select" value={draft.size} readOnly aria-readonly />
+          <input className="input" value={draft.size} readOnly aria-readonly />
         </label>
       ) : null}
       <label className="image-settings__field">
         <span>Seed (optional)</span>
-        <input type="number" placeholder="Random" value={seedText} onChange={(e) => setSeedText(e.target.value)} />
+        <input
+          type="number"
+          className="input"
+          placeholder="Random"
+          value={seedText}
+          onChange={(e) => setSeedText(e.target.value)}
+        />
       </label>
       <div className="image-settings__actions">
-        <button type="button" className="menu__item" onClick={resetDefaults}>
+        <button type="button" className="btn btn--ghost btn--small" onClick={resetDefaults}>
           Reset defaults
         </button>
-        <button type="button" className="menu__item menu__item--active" onClick={commit}>
+        <button type="button" className="btn btn--primary btn--small" onClick={commit}>
           Apply
         </button>
       </div>
