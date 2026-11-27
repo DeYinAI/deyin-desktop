@@ -17,12 +17,17 @@ test("Bot's rail has no Pipelines and no Superagent", () => {
   assert.deepEqual(ids(productNavItems("bot", "desktop", "bot")), ["new", "search", "plugins", "automations", "customize"]);
 });
 
-test("a web build drops automations and Superagent for every product", () => {
+test("a web build drops Plugins, automations and Superagent for every product", () => {
   for (const product of ["code", "conductor", "bot"] as const) {
     const found = ids(productNavItems(product, "web", "workspace"));
+    assert.ok(!found.includes("plugins"), product);
     assert.ok(!found.includes("automations"), product);
     assert.ok(!found.includes("superagent"), product);
   }
+});
+
+test("a web build keeps the shared chrome that works there: new, search and customize", () => {
+  assert.deepEqual(ids(productNavItems("code", "web", "workspace")), ["new", "search", "customize"]);
 });
 
 test("the first button creates the product's own kind of item", () => {

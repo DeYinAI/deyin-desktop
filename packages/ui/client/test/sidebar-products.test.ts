@@ -23,13 +23,15 @@ function thread(id: string, mode: Thread["mode"] = "agent"): Thread {
 
 const projects: Project[] = [{ id: "p1", name: "alpha-repo", root: "/alpha", threads: [thread("t1"), thread("r1", "conductor")] } as Project];
 
-function render(opts: { product?: ProductId; view?: View; chatOnly?: boolean; botBody?: ReactNode } = {}): string {
+function render(
+  opts: { product?: ProductId; view?: View; chatOnly?: boolean; botBody?: ReactNode; platform?: "desktop" | "web" } = {},
+): string {
   return renderToStaticMarkup(
     createElement(
       I18nProvider,
       { language: "en" },
       createElement(Sidebar, {
-        platform: "desktop",
+        platform: opts.platform ?? "desktop",
         activeView: opts.view ?? "workspace",
         products: availableProducts(opts.chatOnly ?? false),
         activeProduct: opts.product ?? "code",
@@ -138,4 +140,24 @@ test("only Conductor shows the detected external agents card", () => {
   assert.match(render({ product: "conductor", view: "conductor" }), /DETECTED AGENTS/);
   assert.doesNotMatch(render(), /DETECTED AGENTS/);
   assert.doesNotMatch(render({ product: "bot", view: "bot" }), /DETECTED AGENTS/);
+});
+
+// The Plugins page lists desktop plugins and tries to install them. A web build (including the hosted
+// chat) cannot do either, so the sidebar must not offer it, the same rule the Settings extensions group
+// and the Automation tasks / Superagent rows already follow. It used to show for everyone.
+test("the desktop sidebar offers Plugins", () => {
+  assert.match(render({ platform: "desktop" }), /sb-row__label">Plugins</);
+});
+
+test("a web sidebar does not offer Plugins, for any product, chat-only or not", () => {
+  for (const product of ["code", "conductor", "bot"] as const) {
+    assert.doesNotMatch(render({ platform: "web", product }), /Plugins/, product);
+  }
+  assert.doesNotMatch(render({ platform: "web", chatOnly: true }), /Plugins/);
+});
+
+test("a web sidebar keeps the rest of its navigation", () => {
+  const html = render({ platform: "web", chatOnly: true });
+  assert.match(html, /sidebar__new-session/);
+  assert.match(html, /title="More"/);
 });

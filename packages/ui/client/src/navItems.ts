@@ -20,17 +20,20 @@ export function navLabelText(t: (key: MessageKey) => string, label: NavLabel): s
 }
 
 /**
- * The collapsed rail's buttons for a product. Search, Plugins and Customize are shared chrome and
- * always there; the rest depend on the product (Pipelines are Conductor's, Superagent belongs to the
- * code products) and on the host (a web build has no automations or Superagent).
+ * The collapsed rail's buttons for a product. Search and Customize are shared chrome and always there;
+ * the rest depend on the product (Pipelines are Conductor's, Superagent belongs to the code products)
+ * and on the host (a web build, hosted chat included, has no plugins, automations or Superagent: they
+ * manage desktop-local resources).
  */
 export function productNavItems(product: ProductId, platform: "desktop" | "web", activeView: View): NavItem[] {
   const desktop = platform !== "web";
   const items: NavItem[] = [
     { id: "new", icon: "plusCircle", label: { key: PRODUCTS[product].newItemKey }, active: false },
     { id: "search", icon: "search", label: { key: "nav.search" }, active: false },
-    { id: "plugins", icon: "puzzle", label: { text: "Plugins" }, active: activeView === "plugins" },
   ];
+  if (desktop) {
+    items.push({ id: "plugins", icon: "puzzle", label: { text: "Plugins" }, active: activeView === "plugins" });
+  }
   if (product === "conductor") {
     items.push({ id: "workflows", icon: "bolt", label: { key: "conductor.pipelines" }, active: activeView === "workflows" });
   }

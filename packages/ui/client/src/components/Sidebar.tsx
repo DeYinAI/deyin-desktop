@@ -347,14 +347,17 @@ export function Sidebar(props: SidebarProps) {
           <span className="sidebar__new-label">{t(PRODUCTS[props.activeProduct].newItemKey)}</span>
           <span className="sidebar__new-kbd">Ctrl+N</span>
         </button>
-        <button
-          type="button"
-          className={`sb-row${props.activeView === "plugins" ? " sb-row--active" : ""}`}
-          onClick={props.onOpenPlugins}
-        >
-          <span className="sb-row__glyph"><Icon name="puzzle" size={16} /></span>
-          <span className="sb-row__label">Plugins</span>
-        </button>
+        {/* Plugins manage desktop-local resources; a web build (hosted chat included) cannot list or install them. */}
+        {props.platform !== "web" && (
+          <button
+            type="button"
+            className={`sb-row${props.activeView === "plugins" ? " sb-row--active" : ""}`}
+            onClick={props.onOpenPlugins}
+          >
+            <span className="sb-row__glyph"><Icon name="puzzle" size={16} /></span>
+            <span className="sb-row__label">Plugins</span>
+          </button>
+        )}
         {props.platform !== "web" && (
           <button
             type="button"

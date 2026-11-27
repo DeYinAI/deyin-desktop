@@ -3,7 +3,8 @@
  *
  * The logo menu switches the whole interface between Deyin Code, Deyin Bot and Deyin
  * Conductor. Each product owns its sidebar body, its new-item action and its center
- * column; the title bar, settings, profile, plugins and search are shared chrome.
+ * column; the title bar, settings, profile and search are shared chrome, as are plugins on desktop
+ * (a web build has none).
  *
  * Everything here is pure so the switching rules can be tested without a DOM:
  * which product a view or thread belongs to, where a product reopens, and what is
