@@ -11,6 +11,14 @@ export interface Env {
   OPENFERENCE_SITE_URL: string;
 }
 
+/**
+ * User-Agent on every server-side call this Worker makes to Openference. Workers' fetch
+ * sends none, so chat traffic arrived from shared Cloudflare egress with an empty UA and
+ * could not be told apart from any other Worker. Attribution only: a UA is
+ * client-supplied, so nothing may trust it as proof of origin.
+ */
+const CHAT_USER_AGENT = "chat-openference/1.0";
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -53,7 +61,11 @@ async function handleMe(request: Request, env: Env): Promise<Response> {
   const site = env.OPENFERENCE_SITE_URL.replace(/\/+$/, "");
 
   const profileRes = await fetch(`${site}/api/user/me`, {
-    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    headers: {
+      authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+      "user-agent": CHAT_USER_AGENT,
+    },
   });
   if (profileRes.ok) {
     const data = (await profileRes.json()) as {
@@ -80,7 +92,11 @@ async function handleMe(request: Request, env: Env): Promise<Response> {
   }
 
   const basicRes = await fetch(`${site}/auth/me`, {
-    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    headers: {
+      authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+      "user-agent": CHAT_USER_AGENT,
+    },
   });
   if (!basicRes.ok) {
     return Response.json({ error: "Invalid session" }, { status: 401 });
@@ -114,6 +130,7 @@ async function handlePublicPlans(request: Request, env: Env): Promise<Response> 
   const site = env.OPENFERENCE_SITE_URL.replace(/\/+$/, "");
   const upstream = await fetch(`${site}/api/public/plans${new URL(request.url).search}`, {
     method: request.method,
+    headers: { "user-agent": CHAT_USER_AGENT },
   });
   return new Response(upstream.body, {
     status: upstream.status,
@@ -131,7 +148,11 @@ async function handleUserMe(request: Request, env: Env): Promise<Response> {
   }
   const site = env.OPENFERENCE_SITE_URL.replace(/\/+$/, "");
   const profileRes = await fetch(`${site}/api/user/me`, {
-    headers: { authorization: auth, "content-type": "application/json" },
+    headers: {
+      authorization: auth,
+      "content-type": "application/json",
+      "user-agent": CHAT_USER_AGENT,
+    },
   });
   if (!profileRes.ok) {
     return new Response(profileRes.body, {
@@ -156,6 +177,7 @@ async function proxyToOpenference(request: Request, env: Env): Promise<Response>
     headers: {
       authorization: auth,
       "content-type": request.headers.get("content-type") ?? "application/json",
+      "user-agent": CHAT_USER_AGENT,
     },
     body: request.method === "GET" || request.method === "HEAD" ? undefined : request.body,
   });
