@@ -1,4 +1,4 @@
-import type { ChatMessage, ProviderApiFormat } from "./types.js";
+import type { ChatMessage, ChatMessageImage, ProviderApiFormat } from "./types.js";
 import type { ReasoningEffort } from "./model-reasoning.js";
 import { ssePayloads } from "./sse-core.js";
 import { deyinUserAgent, withUserAgent } from "./user-agent.js";
@@ -68,6 +68,44 @@ async function* sseJson(res: Response): AsyncGenerator<Record<string, unknown>> 
   }
 }
 
+/** `data:` URL for an image, the form the OpenAI-compatible and Responses APIs take. */
+function imageDataUrl(image: ChatMessageImage): string {
+  return `data:${image.mediaType};base64,${image.base64}`;
+}
+
+/**
+ * Messages in the OpenAI-compatible /chat/completions wire shape. A message with images becomes
+ * a content-part array (the text, then one `image_url` part per image). Every other message is
+ * rebuilt as exactly `{ role, content }`, so a text-only request is byte-for-byte what it was
+ * before images existed, even when a caller passes an empty `images` list.
+ */
+export function toChatCompletionsMessages(messages: ChatMessage[]): unknown[] {
+  return messages.map((m) => {
+    if (!m.images?.length) return { role: m.role, content: m.content };
+    return {
+      role: m.role,
+      content: [
+        ...(m.content ? [{ type: "text", text: m.content }] : []),
+        ...m.images.map((image) => ({ type: "image_url", image_url: { url: imageDataUrl(image) } })),
+      ],
+    };
+  });
+}
+
+type AnthropicBlock =
+  | { type: "text"; text: string }
+  | { type: "image"; source: { type: "base64"; media_type: string; data: string } };
+
+/** One Anthropic message's content: the plain joined string unless an image is present. */
+function anthropicContent(blocks: AnthropicBlock[]): string | AnthropicBlock[] {
+  const texts: string[] = [];
+  for (const block of blocks) {
+    if (block.type !== "text") return blocks;
+    texts.push(block.text);
+  }
+  return texts.join("\n");
+}
+
 /**
  * Stream a chat completion from any supported provider wire format. Yields
  * content deltas as they arrive. The Bearer token is the Openference access
@@ -78,8 +116,8 @@ async function* sseJson(res: Response): AsyncGenerator<Record<string, unknown>> 
  * surfaced through `onUsage`. A few providers reject the parameter outright;
  * those requests are retried once without it (no usage frame, no estimate).
  *
- * This is the plain text-only stream used by the chat UI; the agentic loop with
- * tool calling lives in @deyin/agent-core (streamChatEvents).
+ * This is the plain stream used by the chat UI (text out; images in, via `ChatMessage.images`);
+ * the agentic loop with tool calling lives in @deyin/agent-core (streamChatEvents).
  */
 export async function* streamChat(opts: StreamChatOptions): AsyncGenerator<string> {
   if (opts.apiFormat === "anthropic") {
@@ -174,7 +212,7 @@ async function* streamChatCompletions(opts: StreamChatOptions): AsyncGenerator<s
       },
       body: JSON.stringify({
         model: opts.model,
-        messages: opts.messages,
+        messages: toChatCompletionsMessages(opts.messages),
         stream: true,
         ...(includeUsage ? { stream_options: { include_usage: true } } : {}),
         ...(opts.thinking !== undefined ? { reasoning: { enabled: opts.thinking } } : {}),
@@ -221,13 +259,25 @@ async function* streamAnthropicChat(opts: StreamChatOptions): AsyncGenerator<str
   if (root.length === 0) root = "https://api.anthropic.com";
 
   const system = opts.messages.filter((m) => m.role === "system").map((m) => ({ type: "text", text: m.content }));
-  // Anthropic requires strictly alternating user/assistant roles; coalesce.
-  const merged: Array<{ role: "user" | "assistant"; content: string[] }> = [];
+  // Anthropic requires strictly alternating user/assistant roles; coalesce. Images go first in
+  // their message, as Anthropic recommends; an image-only message drops the empty text block it
+  // would otherwise reject.
+  const merged: Array<{ role: "user" | "assistant"; blocks: AnthropicBlock[] }> = [];
   for (const m of opts.messages) {
     if (m.role === "system") continue;
+    const images = m.images ?? [];
+    const blocks: AnthropicBlock[] = [
+      ...images.map(
+        (image): AnthropicBlock => ({
+          type: "image",
+          source: { type: "base64", media_type: image.mediaType, data: image.base64 },
+        }),
+      ),
+      ...(images.length > 0 && !m.content ? [] : [{ type: "text" as const, text: m.content }]),
+    ];
     const last = merged[merged.length - 1];
-    if (last && last.role === m.role) last.content.push(m.content);
-    else merged.push({ role: m.role, content: [m.content] });
+    if (last && last.role === m.role) last.blocks.push(...blocks);
+    else merged.push({ role: m.role, blocks });
   }
   const headers: Record<string, string> = {
     "content-type": "application/json",
@@ -248,7 +298,7 @@ async function* streamAnthropicChat(opts: StreamChatOptions): AsyncGenerator<str
       max_tokens: opts.maxTokens ?? 32768,
       stream: true,
       system,
-      messages: merged.map((g) => ({ role: g.role, content: g.content.join("\n") })),
+      messages: merged.map((g) => ({ role: g.role, content: anthropicContent(g.blocks) })),
     }),
     signal: opts.signal,
   });
@@ -286,7 +336,15 @@ async function* streamResponsesChat(opts: StreamChatOptions): AsyncGenerator<str
   const firstSystem = opts.messages.find((m) => m.role === "system");
   const input = opts.messages
     .filter((m) => m.role !== "system")
-    .map((m) => ({ role: m.role, content: m.content }));
+    .map((m) => ({
+      role: m.role,
+      content: m.images?.length
+        ? [
+            ...(m.content ? [{ type: "input_text", text: m.content }] : []),
+            ...m.images.map((image) => ({ type: "input_image", image_url: imageDataUrl(image) })),
+          ]
+        : m.content,
+    }));
 
   const res = await fetchWithTransientRetry(`${opts.apiBaseUrl.replace(/\/+$/, "")}/responses`, {
     method: "POST",

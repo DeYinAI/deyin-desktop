@@ -113,9 +113,21 @@ export interface TerminalExitEvent {
   exitCode: number;
 }
 
+/** An image sent with a chat message (base64, no `data:` prefix). */
+export interface ChatMessageImage {
+  /** MIME type, e.g. `image/png`. */
+  mediaType: string;
+  base64: string;
+}
+
 export interface ChatMessage {
   role: "system" | "user" | "assistant";
   content: string;
+  /**
+   * Images sent with this message. Every plain-chat wire format turns them into its own image
+   * content part, so the model the user picked reads them directly; no separate vision step.
+   */
+  images?: ChatMessageImage[];
 }
 
 /* Projects & threads --------------------------------------------------------
@@ -163,8 +175,23 @@ export interface RunRequestStats {
   reviewerCalls: number;
 }
 
+/**
+ * A picture the user sent with a message. The bytes live in the thread's image store (the same one
+ * generated images use); the event keeps only the file name so thread storage stays small.
+ */
+export interface ThreadImageRef {
+  file: string;
+}
+
 export type ThreadEvent =
-  | { kind: "user"; text: string; attachments?: ContextAttachment[]; linkedThreadIds?: string[] }
+  | {
+      kind: "user";
+      text: string;
+      attachments?: ContextAttachment[];
+      linkedThreadIds?: string[];
+      /** Images sent with this message, shown above the text in the bubble. */
+      images?: ThreadImageRef[];
+    }
   | { kind: "assistant"; text: string }
   | {
       kind: "reasoning";

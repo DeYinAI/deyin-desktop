@@ -647,6 +647,9 @@ export function Composer(props: ComposerProps) {
       <input
         ref={fileInputRef}
         type="file"
+        // Hosted chat takes pictures only (files are workspace paths, which it has none of), so
+        // the picker must not offer files it would then drop without a word.
+        accept={props.plainChat ? "image/*" : undefined}
         multiple
         hidden
         onChange={(e) => {
@@ -769,6 +772,20 @@ export function Composer(props: ComposerProps) {
             </button>
           )}
         </AnchoredMenu>
+        ) : props.onImagesChange ? (
+          // Hosted chat has no agent menu (@ mentions, # sessions, / commands, modes, goals), but a
+          // model reads a picture directly, so the plus goes straight to the image picker.
+          <div className="menu">
+            <button
+              type="button"
+              className="icon-btn"
+              title="Add images (or paste a screenshot)"
+              aria-label="Add images"
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <Icon name="plus" size={15} />
+            </button>
+          </div>
         ) : null}
 
         {/* Mode is chosen by typing (/plan, /ask, /conductor, /agent), so this row holds

@@ -67,6 +67,17 @@ export function pickImageModelForGeneration(models: ModelInfo[]): PickedImageMod
   return undefined;
 }
 
+/**
+ * User-facing hint when a picture is attached while a text-to-image model is selected. That
+ * endpoint takes a text prompt only, so the picture would otherwise be dropped without a word.
+ */
+export function imageInputUnsupportedMessage(): string {
+  return (
+    "Image models create pictures from text only, so this one can't read an attached image. " +
+    "Pick a chat model to ask about the picture, or remove the image to generate from your text."
+  );
+}
+
 /** User-facing hint when image intent was detected but the plan has no image model. */
 export function imageGenerationBlockedMessage(): string {
   return (

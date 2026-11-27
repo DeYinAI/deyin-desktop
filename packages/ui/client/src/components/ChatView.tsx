@@ -6,6 +6,7 @@ import { Icon } from "./Icon.js";
 import { Logo } from "./Logo.js";
 import { Markdown } from "./Markdown.js";
 import { MessageActions } from "./MessageActions.js";
+import { UserBubbleImages } from "./UserBubbleImages.js";
 import { RunActivity, type ActivityItem } from "./RunActivity.js";
 import { subagentDisplayName, subagentStatusLine } from "./SubagentPanel.js";
 import { TodoRows, countVisibleTodos } from "./TodoChecklist.js";
@@ -545,6 +546,9 @@ function EventRow({
                   <span key={i} className="chip chip--small">{chip}</span>
                 ))}
               </div>
+            )}
+            {threadId && event.images && event.images.length > 0 && (
+              <UserBubbleImages threadId={threadId} images={event.images} />
             )}
             {event.text}
           </div>

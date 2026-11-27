@@ -13,6 +13,7 @@ import {
   projectLocation,
   detectImageGenerationIntent,
   imageGenerationBlockedMessage,
+  imageInputUnsupportedMessage,
   pickImageModelForGeneration,
   imageModelParamsKey,
   resolveImageModelParams,
@@ -33,7 +34,8 @@ import {
   roomMembers,
   translate,
 } from "@deyin/host-core/shared";
-import type { ModelReasoningMode, ProductId, SecureFormRequest, WorkspaceLocation, ImageModelParams, VideoModelParams } from "@deyin/host-core/shared";
+import type { ChatMessage, ModelReasoningMode, ProductId, SecureFormRequest, WorkspaceLocation, ImageModelParams, VideoModelParams } from "@deyin/host-core/shared";
+import { saveThreadImages } from "./threadImages.js";
 import { streamChat } from "./api/openference.js";
 import { readClipboardText, showContextMenu, writeClipboardText } from "./clipboard.js";
 import { AppProviders } from "./providers.js";
@@ -2814,7 +2816,29 @@ const continueFromStepLimit = useCallback(() => {
     }
 
     const isFirstMessage = toChatMessages(thread.events).length === 0;
-    const history = [...toChatMessages(thread.events), { role: "user" as const, content: runText }];
+    // Images ride on this turn's message and go straight to the model the user picked, in the
+    // provider's own image format. Earlier turns are text only: the thread keeps no image bytes.
+    const history: ChatMessage[] = [
+      ...toChatMessages(thread.events),
+      {
+        role: "user" as const,
+        content: runText,
+        ...(draft.images.length > 0
+          ? { images: draft.images.map(({ mediaType, base64 }) => ({ mediaType, base64 })) }
+          : {}),
+      },
+    ];
+
+    // Keep the pictures in the thread's image store so the user's bubble can show them above the
+    // text. Display only: the model gets the bytes from `history`/`draft`, and a failed save just
+    // means the picture isn't shown. The composer clears first so a second Enter during the save
+    // cannot send the message twice.
+    const keepSentImages = async () => {
+      composerRef.current?.clearInput();
+      composerRef.current?.clearImages();
+      const refs = await saveThreadImages(thread.id, draft.images, (id, input) => window.deyin.images.save(id, input));
+      return refs ? { images: refs } : {};
+    };
 
     // Models available for the selected provider, used for image + vision routing.
     const modelList =
@@ -2870,7 +2894,8 @@ const continueFromStepLimit = useCallback(() => {
     const directVideoPrompt = isVideoRun ? runText : videoIntent?.prompt;
 
     if (directVideoModelId && directVideoPrompt) {
-      appendEvents(thread.id, [{ kind: "user", text: runText }]);
+      const sentVideoImages = draft.images.length > 0 ? await keepSentImages() : {};
+      appendEvents(thread.id, [{ kind: "user", text: runText, ...sentVideoImages }]);
       composerRef.current?.clearInput();
       composerRef.current?.clearImages();
       setPlainStreamForThread(thread.id, `Generating video with ${directVideoModelId}…`);
@@ -2925,6 +2950,13 @@ const continueFromStepLimit = useCallback(() => {
     const directImageModelId = isImageRun ? runModelId : autoImageModel?.id;
     const directImagePrompt = isImageRun ? runText : imageIntent?.prompt;
 
+    // The images endpoint takes a text prompt only. Say so rather than drop an attached picture
+    // without a word; the composer stays as it is, so switching to a chat model sends it as typed.
+    if (isImageRun && draft.images.length > 0) {
+      appendEvents(thread.id, [{ kind: "assistant", text: imageInputUnsupportedMessage() }]);
+      return;
+    }
+
     if (directImageModelId && directImagePrompt) {
       appendEvents(thread.id, [{ kind: "user", text: runText }]);
       composerRef.current?.clearInput();
@@ -2963,8 +2995,9 @@ const continueFromStepLimit = useCallback(() => {
     }
 
     // Agent runtime (default): run the tool-calling loop in the host process in
-    // the selected composer mode; falls back to the plain text stream when
-    // switched off. Images require the agent runtime (vision content parts).
+    // the selected composer mode; falls back to the plain chat stream when
+    // switched off or on hosted chat. Images go to the picked model either way: as vision
+    // content parts on the agent path, inline in the message on the plain stream.
     const images: AgentImageInput[] = draft.images.map(({ mediaType, base64 }) => ({ mediaType, base64 }));
     if ((settings?.agentMode ?? "agent") === "agent" && window.deyin.agent && !chatOnlyHosted) {
       // Images always go to the model the user picked. Capability metadata is a
@@ -2980,13 +3013,6 @@ const continueFromStepLimit = useCallback(() => {
         model: runModelId,
       };
       void startAgentRun(thread, runText, modeCommand?.mode ?? composerMode, sendMeta);
-      return;
-    }
-
-    if (images.length > 0) {
-      appendEvents(thread.id, [
-        { kind: "assistant", text: "Plain chat mode doesn't support images. Enable the agent runtime in Settings → General." },
-      ]);
       return;
     }
 
@@ -3025,8 +3051,10 @@ const continueFromStepLimit = useCallback(() => {
       return;
     }
 
-    appendEvents(thread.id, [{ kind: "user", text: runText }]);
+    const sentImages = draft.images.length > 0 ? await keepSentImages() : {};
+    appendEvents(thread.id, [{ kind: "user", text: runText, ...sentImages }]);
     composerRef.current?.clearInput();
+    composerRef.current?.clearImages();
     setPlainStreamForThread(thread.id, "");
 
     // Inactivity watchdog: a stalled SSE stream must not wedge the composer

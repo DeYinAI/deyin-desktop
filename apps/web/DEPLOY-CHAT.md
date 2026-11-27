@@ -57,6 +57,7 @@ Use `pnpm oauth:dev` for local OAuth if testing sign-in.
 | Feature | Web chat-only | Desktop |
 |---|---|---|
 | Plain chat + models | Yes | Yes |
+| Image input (`+`, paste, drop) | Yes: preview tile above the text box, picture shown in the sent message, sent inline to the selected model (that turn only) | Yes |
 | Agent / tools / terminal | No | Yes |
 | Git / repo connect | No | Yes |
 | Side workspace panel | Preview only (HTML artifacts) | Yes (files, terminal, git, diff) |

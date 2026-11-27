@@ -197,8 +197,9 @@ export const ComposerDock = forwardRef<ComposerHandle, ComposerDockProps>(functi
         onSendNow={chatOnly ? undefined : handleSendNow}
         attachments={chatOnly ? [] : attachments}
         onAttachmentsChange={chatOnly ? undefined : setAttachments}
-        images={chatOnly ? [] : images}
-        onImagesChange={chatOnly ? undefined : setImages}
+        // Images stay on in chat-only hosts: they ride in the message itself, not through the agent.
+        images={images}
+        onImagesChange={setImages}
         linkedThreads={chatOnly ? [] : linked}
         onLinkedThreadsChange={chatOnly ? undefined : setLinked}
       />

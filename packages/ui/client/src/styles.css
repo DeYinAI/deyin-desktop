@@ -10679,6 +10679,49 @@ modal's confirm button. */
   flex-shrink: 0;
 }
 
+/* Attached pictures show as a real preview tile right above the text box, not a filename chip.
+   The file name stays available as the tooltip and to screen readers. */
+.chip--image,
+.chip--image:hover {
+  position: relative;
+  height: auto;
+  padding: 0;
+  background: none;
+  border-radius: 10px;
+  overflow: visible;
+}
+.chip--image .chip__thumb {
+  display: block;
+  width: 72px;
+  height: 72px;
+  border-radius: 10px;
+  border: 1px solid var(--color-border);
+}
+.chip--image > span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+/* Solid, theme-inverting circle so the remove control is easy to see on top of any picture. */
+.chip--image .chip__remove,
+.chip--image .chip__remove:hover {
+  position: absolute;
+  top: -7px;
+  right: -7px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: var(--color-text);
+  color: var(--color-bg);
+}
+.chip--image .chip__remove:hover {
+  opacity: 0.85;
+}
+
 /* Goal mode card above composer */
 .goal-card {
   display: flex;
@@ -10910,6 +10953,29 @@ modal's confirm button. */
   flex-wrap: wrap;
   gap: 4px;
   margin-bottom: 6px;
+}
+
+/* Pictures the user sent, shown above the text inside their bubble. */
+.bubble__images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.bubble__images .inline-image {
+  margin: 0;
+}
+/* Show the whole picture, never a crop: a screenshot of an error loses its text if the edges are cut.
+   Click opens it full size. */
+.bubble__images .inline-image__open {
+  width: auto;
+  max-width: none;
+}
+.bubble__images .inline-image__img {
+  width: auto;
+  height: auto;
+  max-width: 220px;
+  max-height: 220px;
 }
 
 .chip--readonly {

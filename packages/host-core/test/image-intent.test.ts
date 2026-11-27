@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   detectImageGenerationIntent,
   imageGenerationBlockedMessage,
+  imageInputUnsupportedMessage,
   pickImageModelForGeneration,
 } from "../src/image-intent.js";
 import type { ModelInfo } from "../src/types.js";
@@ -55,4 +56,13 @@ test("pickImageModelForGeneration: returns undefined when no image models", () =
 
 test("imageGenerationBlockedMessage: mentions settings", () => {
   assert.match(imageGenerationBlockedMessage(), /Settings → Models/);
+});
+
+test("imageInputUnsupportedMessage: says why, and gives both ways forward", () => {
+  const message = imageInputUnsupportedMessage();
+  // Why the picture was not used.
+  assert.match(message, /text only/i);
+  // The two ways out: a chat model reads the picture, or send without it.
+  assert.match(message, /chat model/i);
+  assert.match(message, /remove the image/i);
 });
