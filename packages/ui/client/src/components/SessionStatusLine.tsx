@@ -3,7 +3,12 @@ import type { ThreadEvent } from "@deyin/contract";
 interface SessionStatusLineProps {
   events: ThreadEvent[];
   /** Live token counters for the session. */
-  tokenStats?: { sessionTotal: number } | null;
+  tokenStats?: {
+    sessionTotal: number;
+    /** Output tokens generated, and the time those requests took (ms), for the tok/s readout. */
+    genTokens?: number;
+    genMs?: number;
+  } | null;
   /** Session prefix cache hit rate (0–1), when measured. */
   cacheHitRate?: number | null;
 }
@@ -15,7 +20,17 @@ function formatCompact(n: number): string {
   return String(Math.round(n));
 }
 
-/** Caption row under the composer: turns, steps, tokens and prefix-cache hit rate. */
+/** Below this much generation time a rate is noise (one short reply), so it stays hidden. */
+const MIN_RATE_WINDOW_MS = 1000;
+
+/** "42 tok/s" from output tokens over generation time, or null until there is enough to measure. */
+export function formatTokensPerSecond(tokens: number | undefined, ms: number | undefined): string | null {
+  if (!tokens || !ms || tokens <= 0 || ms < MIN_RATE_WINDOW_MS) return null;
+  const rate = tokens / (ms / 1000);
+  return `${rate >= 10 ? Math.round(rate) : rate.toFixed(1)} tok/s`;
+}
+
+/** Caption row under the composer: turns, steps, tokens, generation speed and prefix-cache hit rate. */
 export function SessionStatusLine(props: SessionStatusLineProps) {
   const turns = props.events.filter((e) => e.kind === "user").length;
   const steps = props.events.filter((e) => e.kind === "tool").length;
@@ -26,6 +41,8 @@ export function SessionStatusLine(props: SessionStatusLineProps) {
   if (props.tokenStats && props.tokenStats.sessionTotal > 0) {
     parts.push(`${formatCompact(props.tokenStats.sessionTotal)} tok`);
   }
+  const speed = formatTokensPerSecond(props.tokenStats?.genTokens, props.tokenStats?.genMs);
+  if (speed) parts.push(speed);
   if (props.cacheHitRate != null) parts.push(`Cache hit ${Math.round(props.cacheHitRate * 100)}%`);
 
   return (

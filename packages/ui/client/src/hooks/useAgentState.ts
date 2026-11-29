@@ -78,6 +78,10 @@ export interface SessionTokenStats {
   sessionTotal: number;
   cacheHitTokens: number;
   cacheMissTokens: number;
+  /** Output tokens the model generated, summed over every request that reported them. */
+  genTokens: number;
+  /** Wall-clock time those requests took (request sent → stream finished), in ms. */
+  genMs: number;
 }
 
 export interface ThreadRunSnapshot {
@@ -194,6 +198,10 @@ interface ThreadRunMutable {
   /** Loop step (one model request) in flight; undefined until the host announces one. */
   step: number | undefined;
   tokens: number;
+  /** Output tokens reported so far this run (a running total, like `tokens`). */
+  completionTokens: number;
+  /** When the model request in flight began; null between requests (tool execution). */
+  stepStartedAt: number | null;
   optimization: Extract<ThreadEvent, { kind: "optimization" }> | null;
   running: boolean;
   turnActive: boolean;
@@ -246,6 +254,19 @@ function stopThought(
   };
 }
 
+function emptySessionStats(): SessionTokenStats {
+  return {
+    inputCached: 0,
+    inputUncached: 0,
+    output: 0,
+    sessionTotal: 0,
+    cacheHitTokens: 0,
+    cacheMissTokens: 0,
+    genTokens: 0,
+    genMs: 0,
+  };
+}
+
 function freshThreadRun(mode: ChatMode = "agent"): ThreadRunMutable {
   return {
     mode,
@@ -263,6 +284,8 @@ function freshThreadRun(mode: ChatMode = "agent"): ThreadRunMutable {
     reasoningStart: 0,
     step: undefined,
     tokens: 0,
+    completionTokens: 0,
+    stepStartedAt: null,
     optimization: null,
     running: false,
     turnActive: false,
@@ -288,14 +311,7 @@ class AgentStateStore {
   private threads = new Map<string, ThreadRunMutable>();
   private listeners = new Set<() => void>();
   private streamListeners = new Map<string, Set<() => void>>();
-  private sessionStats: SessionTokenStats = {
-    inputCached: 0,
-    inputUncached: 0,
-    output: 0,
-    sessionTotal: 0,
-    cacheHitTokens: 0,
-    cacheMissTokens: 0,
-  };
+  private sessionStats: SessionTokenStats = emptySessionStats();
   private ignoreNextDone = new Set<string>();
   private sideEffects: ((effect: AgentSideEffect) => void)[] = [];
 
@@ -510,6 +526,7 @@ class AgentStateStore {
         const before = t.runEvents.length;
         this.flushReasoning(t);
         t.step = event.step;
+        t.stepStartedAt = Date.now();
         if (t.runEvents.length !== before) this.notifyStructural();
         break;
       }
@@ -689,12 +706,36 @@ class AgentStateStore {
         this.notifyStructural();
         this.emit({ type: "evidence-sign-off", threadId, stepId: event.stepId, reviewNotes: event.reviewNotes });
         break;
-      case "usage":
+      case "usage": {
+        // `totalTokens` is the run's *running* total (the loop re-emits its
+        // cumulative counter after every model step), not a per-step increment.
+        // Add only the growth since the previous event; summing the raw values
+        // compounds quadratically over a long run. A smaller value means the
+        // counter restarted (a new run), so it counts in full.
+        const delta = event.totalTokens >= t.tokens ? event.totalTokens - t.tokens : event.totalTokens;
         t.tokens = event.totalTokens;
         this.sessionStats.output = event.totalTokens;
-        this.sessionStats.sessionTotal += event.totalTokens;
+        this.sessionStats.sessionTotal += delta;
+
+        // Generation speed: output tokens this request produced over the time from
+        // sending it (`step-start`) to the stream finishing (this event). Tool
+        // execution happens between requests, so it never dilutes the rate.
+        if (event.completionTokens !== undefined) {
+          const generated =
+            event.completionTokens >= t.completionTokens ? event.completionTokens - t.completionTokens : event.completionTokens;
+          t.completionTokens = event.completionTokens;
+          if (t.stepStartedAt !== null && generated > 0) {
+            const elapsed = Date.now() - t.stepStartedAt;
+            if (elapsed > 0) {
+              this.sessionStats.genTokens += generated;
+              this.sessionStats.genMs += elapsed;
+            }
+          }
+        }
+        t.stepStartedAt = null;
         this.notifyStructural();
         break;
+      }
       case "model-routed":
         t.status = { ...t.status, label: roleRoutingLabel(event.role, event.model) };
         t.runEvents = [
@@ -1220,14 +1261,8 @@ export function useAgentState(threadId: string) {
 
 export function __testResetAgentStore() {
   agentStateStore["threads"] = new Map();
-  agentStateStore["sessionStats"] = {
-    inputCached: 0,
-    inputUncached: 0,
-    output: 0,
-    sessionTotal: 0,
-    cacheHitTokens: 0,
-    cacheMissTokens: 0,
-  };
+  agentStateStore["sessionStats"] = emptySessionStats();
+  agentStateStore["sessionStatsCache"] = null;
 }
 
 export function __testDispatch(envelope: AgentEventEnvelope) {
