@@ -3,7 +3,48 @@
 All notable **public** releases of Deyin are documented here.
 
 > **Note on Versioning History:**
-> Prior to the official public open-source release on August 23, 2026, the codebase used internal pre-release milestone tags (`v0.x` and `v2.0.0`–`v2.1.10` private beta builds). For the public launch, versioning was formally reset to **v1.0.0** to establish a clean, standard Semantic Versioning baseline. All public production releases follow the continuous `v1.0.x` release line (`v1.0.0` → `v1.0.35`). Pre-v1 beta notes are archived at the bottom of this document and under [`docs/archive/`](./archive/).
+> Prior to the official public open-source release on August 23, 2026, the codebase used internal pre-release milestone tags (`v0.x` and `v2.0.0`–`v2.1.10` private beta builds). For the public launch, versioning was formally reset to **v1.0.0** to establish a clean, standard Semantic Versioning baseline. All public production releases follow the continuous `v1.0.x` release line (`v1.0.0` → `v1.0.36`). Pre-v1 beta notes are archived at the bottom of this document and under [`docs/archive/`](./archive/).
+
+## 1.0.36 — 2026-11-29
+
+### Highlights
+
+- **Pictures In Plain Chat:** Hosted chat now has a `+` that opens an image picker, and pasting or dropping a picture
+  works too. Attached pictures show as tiles above the text box with a remove button, appear in your sent message, and
+  go to the model you picked in the same turn (earlier turns stay text only). If a text-to-image model is selected, the
+  thread now says it cannot take a picture instead of dropping it silently, and the composer keeps your message and
+  picture so switching to a chat model sends it as typed.
+- **Tokens Per Second In The Status Line:** The caption under the composer now shows how fast the model is writing
+  (for example `42 tok/s`) next to the token count. It is the output tokens a request produced over the time from
+  sending it to the end of its reply, so the time a tool spends running between requests does not drag it down. It
+  appears once there is at least a second of generation to measure.
+- **Safer Web Sign-In From openference.com:** The web app now trades the single-use code the site sends it for a session
+  only when this browser started that sign-in, so a forwarded link can no longer sign you in to someone else's account.
+  The retired `?session=` hand-off is gone.
+
+### Fixed
+
+- The session token count could be wildly inflated: after a few long runs it showed tens of billions of tokens. Each
+  model step reports the run's running total, and the count was adding those running totals together instead of the
+  new tokens. A run's tokens are now counted once.
+- A file dropped anywhere outside the composer could replace the whole desktop app with that file (an image, a PDF),
+  and because the window draws its own title bar there was no way to close it except ending the process. The main
+  window now refuses to navigate away from the app, sending web links to your browser instead, and everywhere outside
+  the composer rejects a dropped file with a "not allowed" cursor. The web app no longer opens a dropped file in place
+  of the page either.
+- The conversation could pan sideways, left and right, when a row held one long unbroken string such as a URL in a
+  goal, an error message or a verification command. Those rows now wrap inside the column, and the conversation only
+  scrolls up and down; wide code, tables and diffs still scroll inside their own box.
+- The web app offered a Plugins page that cannot work in a browser and could only end in "Install failed". It is hidden
+  on web builds, like the other desktop-only entries.
+
+### Changed
+
+- The Image and Video settings popovers match the rest of the app: even padding, the app's own fields and buttons,
+  sliders in the accent colour with their value beside the label, and **Apply** as the primary button.
+- Honest about limits: the token total and tok/s are counted across the whole app session, not per conversation, so
+  every conversation's status line shows the same figures. Tok/s includes the wait for the first token. The desktop
+  agent path still does not show sent pictures in the message bubble.
 
 ## 1.0.35 — 2026-11-20
 
