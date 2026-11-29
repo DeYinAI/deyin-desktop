@@ -641,7 +641,7 @@ function EventRow({
 
     case "goal-set":
       return (
-        <div className="divider-note">
+        <div className="divider-note divider-note--status">
           <span className="divider-note__line" />
           <span className="divider-note__label">
             <Icon name="flag" size={12} />

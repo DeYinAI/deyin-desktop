@@ -2169,6 +2169,11 @@ button.modelmenu__setting:hover {
 .chat {
   flex: 1;
   overflow-y: auto;
+  /* The timeline only scrolls vertically. Left unset, overflow-x computes to
+     auto next to overflow-y: auto, so one over-wide row (a long URL in an error
+     or goal note) made the whole conversation pan sideways. Wide content (code,
+     tables, diffs) scrolls inside its own box instead. */
+  overflow-x: hidden;
   min-height: 0;
 }
 .chat--empty {
@@ -2920,6 +2925,10 @@ button.modelmenu__setting:hover {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  /* Goal text and model names are user/provider strings: let a long unbroken one
+     (a URL) wrap inside the column instead of stretching the timeline. */
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: 12px;
   color: var(--color-text-faint);
 }
@@ -2943,6 +2952,17 @@ button.modelmenu__setting:hover {
   font-size: 12px;
   line-height: 1.4;
   color: var(--color-text-faint);
+  /* Rows carry error text, gate messages and verification commands. A flex item
+     won't shrink below its longest word, so without this a long URL or command
+     pushed the row wider than the conversation. */
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.activity-line > span {
+  min-width: 0;
+}
+.activity-line > svg {
+  flex: none;
 }
 .activity-line code {
   color: var(--color-text-muted);
