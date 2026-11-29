@@ -107,6 +107,7 @@ import { ThreadMenu, type ThreadAction } from "./components/ThreadMenu.js";
 import { ProjectMenu, type ProjectAction } from "./components/ProjectMenu.js";
 import { ConversationHeader } from "./components/ConversationHeader.js";
 import { SessionStatusLine } from "./components/SessionStatusLine.js";
+import { installFileDropGuard } from "./dropGuard.js";
 import { TopBar } from "./components/TopBar.js";
 import { Icon } from "./components/Icon.js";
 import { WhatsNewModal } from "./components/WhatsNewModal.js";
@@ -359,6 +360,9 @@ export function App() {
     setComposerFocus((n) => n + 1);
   }, []);
   const sessionTokenStats = useSessionTokenStats();
+
+  // A file dropped outside the composer must not be opened in place of the app.
+  useEffect(() => installFileDropGuard(), []);
   const agentRunState = useAgentRunState(activeThreadId);
   const runningThreadId = useRunningThreadId();
   const agentRunningThreadIds = useRunningThreadIds();

@@ -1,7 +1,9 @@
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { BrowserWindow, shell, webContents } from "electron";
 import { colors } from "@deyin/branding";
 import { loadAppIcon } from "./app-icon.js";
+import { isAppNavigation, isExternalWebUrl } from "./navigation-guard.js";
 import { isAppQuitting, logShutdown } from "./shutdown.js";
 
 let mainWindow: BrowserWindow | null = null;
@@ -91,6 +93,19 @@ export function createMainWindow(): BrowserWindow {
   });
 
   const devUrl = process.env.ELECTRON_RENDERER_URL;
+  const rendererFile = join(import.meta.dirname, "../renderer/index.html");
+  const appUrl = devUrl ?? pathToFileURL(rendererFile).href;
+
+  // The window has no native frame, so a navigation away from the app leaves no
+  // way to close it. Dropping a file outside a drop target is enough to trigger
+  // one (Chromium opens the file in place of the UI). Pin the main frame to the
+  // app; web links go to the system browser instead. <webview> guests are
+  // separate contents and navigate freely.
+  window.webContents.on("will-navigate", (event, url) => {
+    if (isAppNavigation(url, appUrl)) return;
+    event.preventDefault();
+    if (isExternalWebUrl(url)) shell.openExternal(url);
+  });
 
   window.webContents.on("console-message", (_event, level, message, line, sourceId) => {
     console.log(`[renderer console ${level}] ${message} (${sourceId}:${line})`);
@@ -102,7 +117,7 @@ export function createMainWindow(): BrowserWindow {
   if (devUrl) {
     window.loadURL(devUrl);
   } else {
-    window.loadFile(join(import.meta.dirname, "../renderer/index.html"));
+    window.loadFile(rendererFile);
   }
 
   return window;
