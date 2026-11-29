@@ -95,8 +95,14 @@ export async function loadContextFilesDetailed(
         .filter((e) => e.isFile() && (e.name.endsWith(".md") || e.name.endsWith(".mdc")))
         .sort((a, b) => a.name.localeCompare(b.name))) {
         const path = join(rulesDir, entry.name);
-        const content = await readOptional(path);
-        if (content) files.push({ path, content });
+        const raw = await readOptional(path);
+        if (!raw) continue;
+        const rule = parseRuleFrontmatter(raw);
+        if (rule.alwaysApply === false) {
+          diagnostics.push(`rule ${path} skipped (alwaysApply: false)`);
+          continue;
+        }
+        if (rule.body.trim()) files.push({ path, content: rule.body });
       }
     } catch {
       // no rules dir
@@ -117,6 +123,22 @@ export async function loadContextFilesDetailed(
 
   // Re-apply the per-file cap after expansion.
   return { files: deduped.map((f) => ({ ...f, content: f.content.slice(0, MAX_CONTEXT_FILE_CHARS) })), diagnostics };
+}
+
+/**
+ * Split a rule file's leading `---` frontmatter from its body. The frontmatter is
+ * metadata for the editor that wrote it (description, globs, alwaysApply), not
+ * instructions, so it never reaches the prompt. Only an explicit
+ * `alwaysApply: false` is reported, so rules without that key keep loading.
+ */
+function parseRuleFrontmatter(raw: string): { body: string; alwaysApply?: boolean } {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(raw);
+  if (!match) return { body: raw };
+  const flag = /^alwaysApply:\s*(true|false)\s*$/im.exec(match[1]!);
+  return {
+    body: raw.slice(match[0].length),
+    ...(flag ? { alwaysApply: flag[1]!.toLowerCase() === "true" } : {}),
+  };
 }
 
 /** Convenience wrapper returning just the files (diagnostics dropped). */

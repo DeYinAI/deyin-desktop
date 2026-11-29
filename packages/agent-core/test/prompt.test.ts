@@ -119,6 +119,24 @@ test("import depth is capped", async () => {
   }
 });
 
+test("rule frontmatter is stripped and alwaysApply: false rules are skipped", async () => {
+  const dir = tempDir();
+  try {
+    const rulesDir = join(dir, ".cursor", "rules");
+    mkdirSync(rulesDir, { recursive: true });
+    writeFileSync(join(rulesDir, "always.mdc"), "---\ndescription: d\nalwaysApply: true\n---\nalways body\n");
+    writeFileSync(join(rulesDir, "optional.mdc"), "---\ndescription: d\nalwaysApply: false\n---\noptional body\n");
+    writeFileSync(join(rulesDir, "plain.md"), "plain body\n");
+
+    const result = await loadContextFilesDetailed(dir, { userDir: join(dir, "no-user-dir") });
+    const contents = result.files.map((f) => f.content.trim());
+    assert.deepEqual(contents, ["always body", "plain body"]);
+    assert.ok(result.diagnostics.some((d) => d.includes("optional.mdc") && d.includes("alwaysApply")));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("loads .cursorrules, .windsurfrules, and .cursor/rules/*.mdc", async () => {
   const dir = tempDir();
   try {
