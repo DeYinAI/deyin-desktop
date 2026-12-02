@@ -13,9 +13,13 @@ export interface GeneratedVideo {
   mediaType: GeneratedVideoMediaType;
 }
 
-/** Model ids from known text-to-video families served by POST /v1/videos. */
+/**
+ * Model ids from known text-to-video families served by POST /v1/videos. A bare family word has to
+ * start an id token: "kling" matches "kling-v2" or "kwai-kling-pro", not the tail of
+ * "Inkling-2-Mini-Uncensored" (an Openference chat model); same for sora, luma, veo inside other names.
+ */
 const VIDEO_ID_RE =
-  /(agnes[._-]?video|agnes.*video|video-2\.5|video-v|text-to-video|sora|kling|luma|runway|veo|minimax-video|wan-video|hunyuan-video|seedance|cogvideo|mochi)/i;
+  /(agnes[._-]?video|agnes.*video|video-2\.5|video-v|text-to-video|(^|[^a-z0-9])(sora|kling|luma|runway|veo|mochi)|minimax-video|wan-video|hunyuan-video|seedance|cogvideo)/i;
 
 function isVideoToken(token: string): boolean {
   const t = token.trim().toLowerCase();

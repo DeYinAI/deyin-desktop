@@ -159,3 +159,9 @@ test("classifyModelKinds: backfills video kind from id heuristic on stale cache"
   assert.equal(classified[0]?.kind, "video");
   assert.equal(classified[1]?.kind, "chat");
 });
+
+test("classifyModelKinds: keeps a chat model whose id contains a video family word", () => {
+  // "kling" inside Openference's chat model is not Kling (text-to-video), even on a cache with no kind.
+  const classified = classifyModelKinds([{ id: "Inkling-2-Mini-Uncensored", name: "Inkling" }]);
+  assert.equal(classified[0]?.kind, "chat");
+});
