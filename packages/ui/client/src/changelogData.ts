@@ -10,6 +10,12 @@ export interface ChangelogRelease {
 
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
+    "version": "1.0.38",
+    "date": "2026-12-02",
+    "title": "v1.0.38 (2026-12-02)",
+    "content": "### Highlights\n\n- **Fix:** `Inkling-2-Mini-Uncensored` (and its Free tier) from Openference showed as a video model, and a\n  message sent to it tried to generate a video instead of chatting. The video check matched \"kling\" (the\n  Kling text-to-video family) inside \"Inkling\". A family word now has to start a model id, so these chat\n  models send to chat completions; Kling, Sora, Veo, Luma, Runway and Mochi ids are still recognised."
+  },
+  {
     "version": "1.0.36",
     "date": "2026-11-29",
     "title": "v1.0.36 (2026-11-29)",

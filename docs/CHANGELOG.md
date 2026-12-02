@@ -3,7 +3,16 @@
 All notable **public** releases of Deyin are documented here.
 
 > **Note on Versioning History:**
-> Prior to the official public open-source release on August 23, 2026, the codebase used internal pre-release milestone tags (`v0.x` and `v2.0.0`–`v2.1.10` private beta builds). For the public launch, versioning was formally reset to **v1.0.0** to establish a clean, standard Semantic Versioning baseline. All public production releases follow the continuous `v1.0.x` release line (`v1.0.0` → `v1.0.36`). Pre-v1 beta notes are archived at the bottom of this document and under [`docs/archive/`](./archive/).
+> Prior to the official public open-source release on August 23, 2026, the codebase used internal pre-release milestone tags (`v0.x` and `v2.0.0`–`v2.1.10` private beta builds). For the public launch, versioning was formally reset to **v1.0.0** to establish a clean, standard Semantic Versioning baseline. All public production releases follow the continuous `v1.0.x` release line (`v1.0.0` → `v1.0.38`). Pre-v1 beta notes are archived at the bottom of this document and under [`docs/archive/`](./archive/).
+
+## 1.0.38 — 2026-12-02
+
+### Highlights
+
+- **Fix:** `Inkling-2-Mini-Uncensored` (and its Free tier) from Openference showed as a video model, and a
+  message sent to it tried to generate a video instead of chatting. The video check matched "kling" (the
+  Kling text-to-video family) inside "Inkling". A family word now has to start a model id, so these chat
+  models send to chat completions; Kling, Sora, Veo, Luma, Runway and Mochi ids are still recognised.
 
 ## 1.0.36 — 2026-11-29
 
