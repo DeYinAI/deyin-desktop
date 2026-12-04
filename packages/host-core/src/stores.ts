@@ -8,12 +8,9 @@ import {
   migrateSettings,
   type StoredProviderBase,
 } from "./defaults.js";
-import { classifyModelKinds, modelImageCapability } from "./images.js";
-import { isVideoModel } from "./videos.js";
-import { listModels, modelSupportsVision, type TokenSource } from "./models.js";
+import { classifyModelKinds } from "./images.js";
+import { buildModelsRequest, DEFAULT_MODELS, fetchLiveModels, parseCatalogResponse, type TokenSource } from "./models.js";
 import { migrateProjectsState } from "./legacy-conductor.js";
-import { deyinUserAgent } from "./user-agent.js";
-import { parseModelReasoningMeta } from "./model-reasoning.js";
 import type { Storage } from "./storage.js";
 import type {
   AccountUsage,
@@ -32,24 +29,6 @@ import type {
 import { applyEvent, computeStats } from "./usage.js";
 
 /** File-backed user settings at <storage.dir>/settings.json, migrated on load. */
-interface ProviderCatalogEntry {
-  id: string;
-  context_length?: unknown;
-  max_output_tokens?: unknown;
-  vision?: unknown;
-  capabilities?: unknown;
-  type?: unknown;
-  modality?: unknown;
-  modalities?: unknown;
-  input_modalities?: unknown;
-  output_modalities?: unknown;
-  /** OpenRouter-style nested modality block. */
-  architecture?: unknown;
-  reasoning?: unknown;
-  supported_parameters?: unknown;
-}
-
-
 export class SettingsStore {
   private cache: DeyinSettings;
 
@@ -302,50 +281,52 @@ export class AgentsStore {
     return providerKeys + pluginVars;
   }
 
-/** Raw entry from a custom provider's OpenAI-compatible /models catalog. */
-/** Fetch the provider's /models catalog and persist it as the provider's model list. */
+  /** Fetch the provider's /models catalog and persist it as the provider's model list. */
   async fetchModels(id: string): Promise<ProviderTestResult> {
     const provider = this.state.providers.find((p) => p.id === id);
     if (!provider?.baseUrl) return { ok: false, message: "No base URL configured." };
     const key = provider.keyCipher ? this.storage.cipher.decrypt(provider.keyCipher) : null;
+    const req = buildModelsRequest({ ...provider, baseUrl: provider.baseUrl }, key);
     try {
-      const res = await fetch(`${provider.baseUrl.replace(/\/$/, "")}/models`, {
-        headers: { "user-agent": deyinUserAgent(), ...(key ? { authorization: `Bearer ${key}` } : {}) },
-        signal: AbortSignal.timeout(8000),
+      const res = await fetch(req.url, {
+        headers: req.headers,
+        signal: AbortSignal.timeout(15_000),
       });
       if (!res.ok) return { ok: false, status: res.status, message: `HTTP ${res.status}` };
- const body = (await res.json().catch(() => ({}))) as { data?: ProviderCatalogEntry[] };
-      const models = (Array.isArray(body.data) ? body.data : [])
-        .filter((m): m is ProviderCatalogEntry => typeof m.id === "string" && m.id.length > 0)
-        .map((m) => {
-          const video = isVideoModel(m.id, m);
-          const capability = modelImageCapability(m.id, m);
-          const endpointOnly = capability === "endpoint";
-          const reasoning = parseModelReasoningMeta(m);
-          return {
-            id: m.id,
-            name: m.id,
-            contextLength: typeof m.context_length === "number" ? m.context_length : undefined,
-            maxOutputTokens: typeof m.max_output_tokens === "number" ? m.max_output_tokens : undefined,
-             // Image models take a prompt, not a conversation: never route vision to them.
- // Vision capability is explicit catalog metadata only (see models.ts) — a catalog
- // that says nothing leaves `vision` undefined, so the client sends images anyway
- // and the provider's own error is the fallback.
- vision: video || endpointOnly ? false : modelSupportsVision(m.id, m),
-            kind: video ? ("video" as const) : endpointOnly ? ("image" as const) : ("chat" as const),
-            ...(capability === "chat" ? { imageOutput: true } : {}),
-            ...(reasoning ? { reasoning } : {}),
-          };
-        });
-      if (models.length > 0) {
-        provider.models = models;
+      const body: unknown = await res.json().catch(() => null);
+      const parsed = parseCatalogResponse(body);
+      if (!parsed.ok) return { ok: false, status: res.status, message: parsed.message };
+      if (parsed.models.length > 0) {
+        provider.models = parsed.models;
         provider.modelsFetchedAt = Date.now();
         this.persist();
       }
-      return { ok: true, status: res.status, modelCount: models.length };
+      return { ok: true, status: res.status, modelCount: parsed.models.length };
     } catch (err) {
       return { ok: false, message: err instanceof Error ? err.message : String(err) };
     }
+  }
+
+  /** Automatically refresh stale catalogs for enabled custom providers in the background. */
+  async refreshStaleModels(ttlMs = MODELS_TTL_MS): Promise<boolean> {
+    const now = Date.now();
+    const targets = this.state.providers.filter(
+      (p) =>
+        p.kind === "custom" &&
+        p.enabled &&
+        Boolean(p.baseUrl) &&
+        (Boolean(p.keyCipher) || p.local === true) &&
+        now - (p.modelsFetchedAt ?? 0) >= ttlMs,
+    );
+    if (targets.length === 0) return false;
+    let updated = false;
+    await Promise.allSettled(
+      targets.map(async (p) => {
+        const res = await this.fetchModels(p.id);
+        if (res.ok && (res.modelCount ?? 0) > 0) updated = true;
+      }),
+    );
+    return updated;
   }
 
   /** Ping the provider's /models endpoint with its stored key. */
@@ -353,14 +334,20 @@ export class AgentsStore {
     const provider = this.state.providers.find((p) => p.id === id);
     if (!provider?.baseUrl) return { ok: false, message: "No base URL configured." };
     const key = provider.keyCipher ? this.storage.cipher.decrypt(provider.keyCipher) : null;
+    const req = buildModelsRequest({ ...provider, baseUrl: provider.baseUrl }, key);
     try {
-      const res = await fetch(`${provider.baseUrl.replace(/\/$/, "")}/models`, {
-        headers: { "user-agent": deyinUserAgent(), ...(key ? { authorization: `Bearer ${key}` } : {}) },
-        signal: AbortSignal.timeout(8000),
+      const res = await fetch(req.url, {
+        headers: req.headers,
+        signal: AbortSignal.timeout(15_000),
       });
       if (!res.ok) return { ok: false, status: res.status, message: `HTTP ${res.status}` };
-      const body = (await res.json().catch(() => ({}))) as { data?: unknown[] };
-      return { ok: true, status: res.status, modelCount: Array.isArray(body.data) ? body.data.length : undefined };
+      const body: unknown = await res.json().catch(() => null);
+      const parsed = parseCatalogResponse(body);
+      return {
+        ok: true,
+        status: res.status,
+        modelCount: parsed.ok ? parsed.models.length : undefined,
+      };
     } catch (err) {
       return { ok: false, message: err instanceof Error ? err.message : String(err) };
     }
@@ -390,7 +377,8 @@ export class UsageStore {
  * and refresh in the background (stale-while-revalidate). */
 
 const ACCOUNT_TTL_MS = 6 * 60 * 60 * 1000; // 6h
-const MODELS_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 1 week
+/** Revalidate `/models` automatically every 15 minutes so newly released models appear without manual refresh. */
+const MODELS_TTL_MS = 15 * 60 * 1000;
 
 interface AccountCacheFile {
   account: AccountUsage | null;
@@ -447,7 +435,7 @@ interface ModelsCacheFile {
   fetchedAt: number;
 }
 
-/** One-week cache of the primary provider's /models catalog at models-cache.json. */
+/** Stale-while-revalidate cache of the primary provider's /models catalog at models-cache.json. */
 export class ModelsCache {
   private state: ModelsCacheFile;
   private inflight: Promise<ModelInfo[]> | null = null;
@@ -456,21 +444,46 @@ export class ModelsCache {
     private readonly storage: Storage,
     private readonly config: { apiBaseUrl: string },
     private readonly getToken: TokenSource,
+    private readonly onUpdated?: (models: ModelInfo[]) => void,
   ) {
     this.state = storage.readJson<ModelsCacheFile>("models-cache.json", { models: [], fetchedAt: 0 });
   }
 
   async get(force = false): Promise<ModelInfo[]> {
-    const fresh = this.state.models.length > 0 && Date.now() - this.state.fetchedAt < MODELS_TTL_MS;
+    const hasCached = this.state.models.length > 0;
+    const fresh = hasCached && Date.now() - this.state.fetchedAt < MODELS_TTL_MS;
     if (!force && fresh) return this.listCached();
+
+    // True stale-while-revalidate: serve warm cache immediately and refresh in the background
+    // so UI startup and picker opens stay instant while still discovering new models.
+    if (!force && hasCached) {
+      void this.revalidate().catch(() => undefined);
+      return this.listCached();
+    }
+
+    return this.revalidate();
+  }
+
+  private revalidate(): Promise<ModelInfo[]> {
     if (this.inflight) return this.inflight;
-    this.inflight = listModels(this.config, this.getToken)
-      .then((models) => {
-        if (models.length > 0) {
-          this.state = { models, fetchedAt: Date.now() };
-          this.storage.writeJson("models-cache.json", this.state);
+    this.inflight = fetchLiveModels(this.config, this.getToken)
+      .then((result) => {
+        if (result.ok) {
+          if (result.models.length > 0) {
+            this.state = { models: result.models, fetchedAt: Date.now() };
+            this.storage.writeJson("models-cache.json", this.state);
+            const classified = this.listCached();
+            this.onUpdated?.(classified);
+            return classified;
+          }
+          // Authenticated key with explicitly empty catalog: return empty rather than leaking defaults.
+          return [];
         }
-        return this.state.models.length > 0 ? this.listCached() : classifyModelKinds(models);
+        // On transient network/HTTP failure, keep the last healthy cached live catalog instead of poisoning it.
+        if (this.state.models.length > 0) {
+          return this.listCached();
+        }
+        return classifyModelKinds(DEFAULT_MODELS);
       })
       .finally(() => {
         this.inflight = null;

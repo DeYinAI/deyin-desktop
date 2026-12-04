@@ -84,6 +84,8 @@ export interface ComposerProps {
   onSelectApproval: (mode: ApprovalMode) => void;
   onSelectMode?: (mode: ChatMode) => void;
   onManageModels?: () => void;
+  onOpenModels?: () => void;
+  onRefreshModels?: () => Promise<void> | void;
   providers?: import("@deyin/contract").ProviderInfo[];
   selectedProviderId?: string;
   onSelectProviderModel?: (providerId: string, modelId: string) => void;
@@ -881,6 +883,8 @@ export function Composer(props: ComposerProps) {
           selectedProviderId={props.selectedProviderId}
           onSelectProviderModel={props.onSelectProviderModel}
           onManageModels={props.onManageModels}
+          onOpenModels={props.onOpenModels}
+          onRefreshModels={props.onRefreshModels}
           modelEfforts={props.modelEfforts}
           thinkingDefault={props.thinkingDefault}
           onSetModelEffort={props.onSetModelEffort}

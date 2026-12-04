@@ -521,9 +521,9 @@ function ProviderDetail({ provider, liveModels, planName, account, busy, onConne
 
   const cachedAgo =
     isCustom && provider.modelsFetchedAt
-      ? `Model list fetched ${describeAge(provider.modelsFetchedAt)}; cached for one week.`
+      ? `Model list fetched ${describeAge(provider.modelsFetchedAt)}; refreshes automatically every 15 minutes.`
       : !isCustom
-        ? "Model list is cached for one week; refresh to fetch the live catalog."
+        ? "Model list refreshes automatically every 15 minutes; click Refresh to check now."
         : null;
 
   return (

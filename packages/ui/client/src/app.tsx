@@ -3743,6 +3743,18 @@ const continueFromStepLimit = useCallback(() => {
           setSettingsPage("models");
           setView("settings");
         }}
+        onOpenModels={() => {
+          void window.deyin.models.list().then((next) => {
+            if (next.length > 0) setModels(next);
+          });
+          void window.deyin.providers.list().then(setProviders);
+        }}
+        onRefreshModels={async () => {
+          const nextModels = await window.deyin.models.refresh();
+          const nextProviders = await window.deyin.providers.list();
+          setModels(nextModels);
+          setProviders(nextProviders);
+        }}
         onOpenUsage={
           chatOnlyHosted
             ? undefined

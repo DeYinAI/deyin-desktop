@@ -21,6 +21,10 @@ interface ModelPickerProps {
   selectedProviderId?: string;
   onSelectProviderModel?: (providerId: string, modelId: string) => void;
   onManageModels?: () => void;
+  /** Lightweight stale check fired when the picker opens (discovers new `/models` entries). */
+  onOpenModels?: () => void;
+  /** Force-refresh `/models` catalogs directly from the picker. */
+  onRefreshModels?: () => Promise<void> | void;
   /** Per-model reasoning mode overrides ("providerId::modelId" -> off | low | medium | high). */
   modelEfforts?: Record<string, string>;
   /** Global thinking default when a model has no explicit mode. */
@@ -66,6 +70,7 @@ function modelDetail(model: ProviderModel): string | null {
  */
 export function ModelPicker(props: ModelPickerProps) {
   const [open, setOpen] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [view, setView] = useState<View>("models");
   const [query, setQuery] = useState("");
   const [cursor, setCursor] = useState(0);
@@ -110,15 +115,35 @@ export function ModelPicker(props: ModelPickerProps) {
     if (open && view === "models") searchRef.current?.focus();
   }, [open, view]);
 
+  const onOpenModelsRef = useRef(props.onOpenModels);
+  onOpenModelsRef.current = props.onOpenModels;
+
+  useEffect(() => {
+    if (open) onOpenModelsRef.current?.();
+  }, [open]);
+
   const providers = useMemo(() => (props.providers ?? []).filter((p) => p.enabled), [props.providers]);
   const sessionProviderId = props.selectedProviderId ?? providers[0]?.id;
 
   const groups = useMemo<PickGroup[]>(() => {
     const needle = query.trim().toLowerCase();
-    const matches = (model: ProviderModel) =>
-      !needle || model.name.toLowerCase().includes(needle) || model.id.toLowerCase().includes(needle);
+    const matches = (model: ProviderModel) => {
+      if (!needle) return true;
+      const name = typeof model.name === "string" ? model.name.toLowerCase() : "";
+      const id = typeof model.id === "string" ? model.id.toLowerCase() : "";
+      return name.includes(needle) || id.includes(needle);
+    };
     const primary = (): ProviderModel[] =>
-      props.models.map((m) => ({ id: m.id, name: m.name, contextLength: m.contextLength, kind: m.kind }));
+      props.models.map((m) => ({
+        id: m.id,
+        name: m.name ?? m.id,
+        contextLength: m.contextLength,
+        maxOutputTokens: m.maxOutputTokens,
+        vision: m.vision,
+        kind: m.kind,
+        imageOutput: m.imageOutput,
+        reasoning: m.reasoning,
+      }));
     if (providers.length === 0) {
       return [{ id: "all", title: null, rows: primary().filter(matches).map((model) => ({ providerId: undefined, model })) }];
     }
@@ -253,6 +278,23 @@ export function ModelPicker(props: ModelPickerProps) {
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={onSearchKey}
             />
+            {props.onRefreshModels && (
+              <button
+                type="button"
+                className="modelmenu__refresh"
+                title="Check for new models"
+                aria-label="Refresh models"
+                disabled={refreshing}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setRefreshing(true);
+                  void Promise.resolve(props.onRefreshModels?.()).finally(() => setRefreshing(false));
+                }}
+              >
+                <Icon name="refresh" size={13} className={refreshing ? "spin" : undefined} />
+              </button>
+            )}
           </label>
 
           {(canEditReasoning || (props.onToggleThinking && !nonReasoningKind)) && (

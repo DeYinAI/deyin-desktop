@@ -1388,6 +1388,29 @@ code {
 .modelmenu__search input::placeholder {
   color: var(--color-text-faint);
 }
+.modelmenu__refresh {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-text-faint);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+.modelmenu__refresh:hover:not(:disabled) {
+  background: var(--ui-hover);
+  color: var(--color-text);
+}
+.modelmenu__refresh:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
 .modelmenu__settings {
   flex: none;
   margin-bottom: 4px;

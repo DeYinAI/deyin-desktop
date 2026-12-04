@@ -428,7 +428,9 @@ export function registerIpc(opts: RegisterOptions): IpcServices {
     const provider = agents.listProviders(true).find((p) => p.id === providerId);
     const fromProvider = provider?.models.find((m) => m.id === modelId)?.contextLength;
     if (fromProvider) return fromProvider;
-    // Primary Openference catalog lives in ModelsCache (provider.models is often empty).
+    // Only fall back to ModelsCache for the primary Openference provider so custom
+    // provider models with colliding ids never inherit the wrong context window.
+    if (provider && provider.kind !== "primary") return undefined;
     return modelsCache.listCached().find((m) => m.id === modelId)?.contextLength;
   };
 
@@ -436,6 +438,7 @@ export function registerIpc(opts: RegisterOptions): IpcServices {
     const provider = agents.listProviders(true).find((p) => p.id === providerId);
     const fromProvider = provider?.models.find((m) => m.id === modelId)?.maxOutputTokens;
     if (fromProvider) return fromProvider;
+    if (provider && provider.kind !== "primary") return undefined;
     return modelsCache.listCached().find((m) => m.id === modelId)?.maxOutputTokens;
   };
 
@@ -727,9 +730,18 @@ export function registerIpc(opts: RegisterOptions): IpcServices {
   ipcMain.handle(CH.authGetUser, () => auth.getUser());
   ipcMain.handle(CH.authGetToken, () => auth.getAccessToken());
 
-  /* Models: served from the 1-week cache; refresh forces a live fetch. */
-  ipcMain.handle(CH.modelsList, () => modelsCache.get());
-  ipcMain.handle(CH.modelsRefresh, () => modelsCache.get(true));
+  /* Models: stale-while-revalidate (15 min TTL) + auto-discovery for enabled custom providers. */
+  ipcMain.handle(CH.modelsList, () => {
+    void agents.refreshStaleModels().catch(() => undefined);
+    return modelsCache.get();
+  });
+  ipcMain.handle(CH.modelsRefresh, async () => {
+    const [models] = await Promise.all([
+      modelsCache.get(true),
+      agents.refreshStaleModels(0).catch(() => false),
+    ]);
+    return models;
+  });
 
   ipcMain.handle(CH.filesTree, (_e, dir?: string) => {
     const backend = workspaceService.getBackend();

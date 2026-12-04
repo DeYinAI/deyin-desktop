@@ -15,7 +15,10 @@ import {
   fetchBillingPublishableKey,
   completeCrossCurrencyUpgrade,
   abortCrossCurrencyUpgrade,
+  buildModelsRequest,
+  classifyModelKinds,
   listModels,
+  parseCatalogResponse,
   redactObject,
   sendDiagnosticsReport,
   syncWorkspaceIdentity,
@@ -453,12 +456,13 @@ async function listProviderInfos(connected: boolean): Promise<ProviderInfo[]> {
   const keys = readKeys();
   return readProviders().map((p) => ({
     ...p,
+    models: classifyModelKinds(p.models),
     status:
       p.kind === "primary"
         ? connected
           ? "connected"
           : "not-connected"
-        : keys[p.id]
+        : keys[p.id] || p.local
           ? "connected"
           : "not-connected",
     hasKey: Boolean(keys[p.id]),
@@ -1156,15 +1160,17 @@ export function createBrowserTransport(): DeyinApi {
       test: async (id): Promise<ProviderTestResult> => {
         const provider = readProviders().find((p) => p.id === id);
         if (!provider?.baseUrl) return { ok: false, message: "No base URL configured." };
-        const key = readKeys()[id];
+        const key = readKeys()[id] ?? null;
+        const req = buildModelsRequest({ ...provider, baseUrl: provider.baseUrl }, key);
         try {
-          const res = await fetch(`${provider.baseUrl.replace(/\/$/, "")}/models`, {
-            headers: key ? { authorization: `Bearer ${key}` } : {},
-            signal: AbortSignal.timeout(8000),
+          const res = await fetch(req.url, {
+            headers: req.headers,
+            signal: AbortSignal.timeout(15_000),
           });
           if (!res.ok) return { ok: false, status: res.status, message: `HTTP ${res.status}` };
-          const body = (await res.json().catch(() => ({}))) as { data?: unknown[] };
-          return { ok: true, status: res.status, modelCount: Array.isArray(body.data) ? body.data.length : undefined };
+          const body: unknown = await res.json().catch(() => null);
+          const parsed = parseCatalogResponse(body);
+          return { ok: true, status: res.status, modelCount: parsed.ok ? parsed.models.length : undefined };
         } catch (err) {
           return { ok: false, message: err instanceof Error ? err.message : String(err) };
         }
@@ -1173,28 +1179,23 @@ export function createBrowserTransport(): DeyinApi {
         const providers = readProviders();
         const provider = providers.find((p) => p.id === id);
         if (!provider?.baseUrl) return { ok: false, message: "No base URL configured." };
-        const key = readKeys()[id];
+        const key = readKeys()[id] ?? null;
+        const req = buildModelsRequest({ ...provider, baseUrl: provider.baseUrl }, key);
         try {
-          const res = await fetch(`${provider.baseUrl.replace(/\/$/, "")}/models`, {
-            headers: key ? { authorization: `Bearer ${key}` } : {},
-            signal: AbortSignal.timeout(8000),
+          const res = await fetch(req.url, {
+            headers: req.headers,
+            signal: AbortSignal.timeout(15_000),
           });
           if (!res.ok) return { ok: false, status: res.status, message: `HTTP ${res.status}` };
-          const body = (await res.json().catch(() => ({}))) as {
-            data?: { id?: unknown; context_length?: unknown }[];
-          };
-          const models = (Array.isArray(body.data) ? body.data : [])
-            .filter((m): m is { id: string; context_length?: number } => typeof m.id === "string" && m.id.length > 0)
-            .map((m) => ({
-              id: m.id,
-              name: m.id,
-              contextLength: typeof m.context_length === "number" ? m.context_length : undefined,
-            }));
-          if (models.length > 0) {
-            provider.models = models;
+          const body: unknown = await res.json().catch(() => null);
+          const parsed = parseCatalogResponse(body);
+          if (!parsed.ok) return { ok: false, status: res.status, message: parsed.message };
+          if (parsed.models.length > 0) {
+            provider.models = parsed.models;
+            provider.modelsFetchedAt = Date.now();
             writeLocal("deyin.providers", providers);
           }
-          return { ok: true, status: res.status, modelCount: models.length };
+          return { ok: true, status: res.status, modelCount: parsed.models.length };
         } catch (err) {
           return { ok: false, message: err instanceof Error ? err.message : String(err) };
         }

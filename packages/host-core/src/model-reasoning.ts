@@ -130,7 +130,12 @@ export function parseModelReasoningMeta(raw: unknown): ModelReasoningMeta | unde
   for (const key of ["supported_parameters", "supportedParameters"]) {
     const params = rec[key];
     if (!Array.isArray(params)) continue;
-    if (params.some((p) => String(p).toLowerCase() === "reasoning_effort")) {
+    if (
+      params.some((p) => {
+        const name = String(p).toLowerCase();
+        return name === "reasoning_effort" || name === "reasoning";
+      })
+    ) {
       return { supportedEfforts: null };
     }
   }
