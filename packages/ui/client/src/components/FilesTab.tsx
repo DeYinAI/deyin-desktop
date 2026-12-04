@@ -400,7 +400,7 @@ export function FilesTab(props: FilesTabProps) {
           <button
             key={node.path}
             className={`files-tree__row ${isSelected ? "files-tree__row--selected" : ""}`}
-            style={{ paddingLeft: `${8 + depth * 14}px` }}
+            style={{ paddingLeft: `${12 + depth * 14}px` }}
             onClick={() => {
               if (isDir) void toggleDir(node);
               else void openFile(node.path);

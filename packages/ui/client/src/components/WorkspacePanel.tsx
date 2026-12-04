@@ -650,9 +650,9 @@ function PreviewTab({
         </div>
       )}
       <div className="wspanel__body wspanel__browser">
-        {!fileName?.trim() && <div className="hint">{t("preview.empty")}</div>}
-        {error && <div className="hint hint--bad">{error}</div>}
-        {fileName?.trim() && !error && !srcdoc && <div className="hint">{t("preview.loading")}</div>}
+        {!fileName?.trim() && <div className="wspanel__empty">{t("preview.empty")}</div>}
+        {error && <div className="wspanel__empty wspanel__empty--error">{error}</div>}
+        {fileName?.trim() && !error && !srcdoc && <div className="wspanel__empty">{t("preview.loading")}</div>}
         {srcdoc && (
           <iframe
             className="preview-frame"
