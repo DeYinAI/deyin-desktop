@@ -1,4 +1,4 @@
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { WebSocket } from "ws";
@@ -452,8 +452,12 @@ export class Session {
   }
 
   dispose(): void {
+    const sandboxRoot = this.host?.root;
     this.agentHost?.dispose();
     this.gitWatcher?.stop();
     this.host?.dispose();
+    if (sandboxRoot) {
+      void rm(sandboxRoot, { recursive: true, force: true }).catch(() => undefined);
+    }
   }
 }
