@@ -3803,7 +3803,7 @@ body.is-resizing-ew {
   align-items: center;
   gap: 4px;
   height: 38px;
-  padding: 10px 6px 0 10px;
+  padding: 10px 6px 0 var(--panel-gutter);
   min-width: 0;
 }
 .pstrip__tabs {
@@ -3822,7 +3822,6 @@ body.is-resizing-ew {
   display: flex;
   align-items: center;
   flex: 0 1 auto;
-  min-width: 0;
 }
 .pstrip__slot {
   flex: none;
@@ -3846,10 +3845,10 @@ body.is-resizing-ew {
   display: flex;
   flex: 0 1 auto;
   align-items: center;
-  min-width: 80px;
-  max-width: 170px;
+  min-width: 94px;
+  max-width: 190px;
   height: 28px;
-  padding: 0 10px;
+  padding: 0 26px 0 10px;
   border-radius: var(--radius-sm);
   color: var(--ui-text-2);
   font-size: 13px;
@@ -3864,6 +3863,7 @@ body.is-resizing-ew {
 .ptab--active {
   color: var(--color-text);
   background: var(--ui-active);
+  font-weight: 500;
 }
 .ptab__title {
   display: flex;
@@ -3872,7 +3872,7 @@ body.is-resizing-ew {
   gap: 5px;
   min-width: 0;
   overflow: hidden;
-  line-height: 1.4;
+  line-height: 20px;
 }
 .ptab__icon {
   flex: none;
@@ -3955,6 +3955,36 @@ body.is-resizing-ew {
   align-items: center;
   gap: 4px;
   margin-left: 4px;
+}
+/* Crowded strip (PanelTabStrip measures it): tabs drop their labels and
+   separators and share the width evenly, like a browser's tab bar. The title
+   tooltip still names each tab, and the close button stands in for the icon. */
+.pstrip--compact .pstrip__item {
+  flex: 1 1 0;
+}
+.pstrip--compact .ptab {
+  flex: 1 1 0;
+  justify-content: center;
+  min-width: 36px;
+  padding: 0 10px;
+}
+.pstrip--compact .ptab__text,
+.pstrip--compact .ptab__badge,
+.pstrip--compact .pstrip__slot {
+  display: none;
+}
+.pstrip--compact .ptab__close {
+  right: auto;
+  left: 50%;
+  transform: translateX(-50%);
+}
+.pstrip--compact .ptab--active:not(:hover) .ptab__close {
+  opacity: 0;
+  pointer-events: none;
+}
+.pstrip--compact .ptab:hover .ptab__title,
+.pstrip--compact .ptab:focus-within .ptab__title {
+  visibility: hidden;
 }
 
 /* Start page: a centred column of capsule launchers under a watermark compass. */

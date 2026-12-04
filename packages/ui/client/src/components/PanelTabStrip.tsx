@@ -1,5 +1,11 @@
+import { useLayoutEffect, useRef, useState } from "react";
 import { Icon } from "./Icon.js";
 import type { PanelTab } from "./panelTypes.js";
+
+/** A tab needs this many pixels for its label (icon, text, close-button reserve); it matches .ptab's min-width. */
+const LABELLED_TAB_MIN_PX = 94;
+/** Width of the separator between two labelled tabs (.pstrip__slot). */
+const SLOT_PX = 10;
 
 export interface StripTab {
   id: PanelTab;
@@ -25,9 +31,41 @@ interface PanelTabStripProps {
 /** Horizontal tab strip of the right panel: open tabs with hairline separators,
  *  a trailing "+" for the Start page, and panel controls at the far edge. */
 export function PanelTabStrip(props: PanelTabStripProps) {
+  const tabsRef = useRef<HTMLDivElement>(null);
+  const [compact, setCompact] = useState(false);
+
+  const revealActive = () => {
+    // A tab chosen from elsewhere (tool call, Start page), or one that a resize
+    // pushes out of view, must not stay hidden off the scrolled row.
+    tabsRef.current?.querySelector(".ptab--active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  };
+
+  // A crowded strip collapses to icon-only tabs rather than ellipsizing every
+  // label. It is measured because panel width and tab count both vary.
+  useLayoutEffect(() => {
+    const el = tabsRef.current;
+    const strip = el?.parentElement;
+    if (!el || !strip) return;
+    const update = () => {
+      const count = Math.max(1, props.tabs.length);
+      // The row is content-sized, so the room it could use sits in the filler next to it.
+      const spare = strip.querySelector<HTMLElement>(".pstrip__fill")?.clientWidth ?? 0;
+      const available = el.clientWidth + spare;
+      setCompact(available > 0 && (available - SLOT_PX * (count - 1)) / count < LABELLED_TAB_MIN_PX);
+      revealActive();
+    };
+    update();
+    // The strip, not the row: a collapsed row keeps its width when the panel grows.
+    const observer = new ResizeObserver(update);
+    observer.observe(strip);
+    return () => observer.disconnect();
+  }, [props.tabs.length]);
+
+  useLayoutEffect(revealActive, [props.activeId, props.tabs.length, compact]);
+
   return (
     <div className="pstrip" role="tablist" aria-label="Workspace tabs">
-      <div className="pstrip__tabs">
+      <div ref={tabsRef} className={compact ? "pstrip__tabs pstrip--compact" : "pstrip__tabs"}>
         {props.tabs.map((tab, i) => {
           const active = props.activeId === tab.id;
           const next = props.tabs[i + 1];
