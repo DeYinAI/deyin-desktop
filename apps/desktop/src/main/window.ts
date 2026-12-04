@@ -108,7 +108,9 @@ export function createMainWindow(): BrowserWindow {
   });
 
   window.webContents.on("console-message", (_event, level, message, line, sourceId) => {
-    console.log(`[renderer console ${level}] ${message} (${sourceId}:${line})`);
+    if (devUrl || level >= 2) {
+      console.log(`[renderer console ${level}] ${message} (${sourceId}:${line})`);
+    }
   });
   window.webContents.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL) => {
     console.error(`[renderer fail-load] ${errorCode}: ${errorDescription} on ${validatedURL}`);
