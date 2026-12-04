@@ -790,6 +790,8 @@ test("step limit warning warns model when approaching finite maxSteps", async ()
     assert.equal(result.reason, "completed");
     const warningMsg = messages.find((m) => m.role === "user" && m.content.includes("[step limit warning]"));
     assert.ok(warningMsg, "must inject step limit warning on reaching finite maxSteps");
+    const finalReq = server.requests[server.requests.length - 1] as { tools?: unknown[] } | undefined;
+    assert.equal(finalReq?.tools, undefined, "final step request must omit tools so the model wraps up");
   } finally {
     await server.close();
     rmSync(cwd, { recursive: true, force: true });

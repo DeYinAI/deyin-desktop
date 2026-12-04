@@ -780,9 +780,11 @@ export async function runAgent(opts: AgentRunOptions): Promise<AgentRunResult> {
       }
     }
 
-    // Nearing or reaching configured finite step cap: inject graceful warning so the agent can wrap up
-    // (Once: a replayed step re-enters here with the same step number.)
-    if (Number.isFinite(maxSteps) && step === maxSteps && maxSteps > 1 && !stepLimitWarned) {
+    // Nearing or reaching configured finite step cap: inject graceful warning and omit
+    // tool definitions on the final step so the request shape enforces a final summary
+    // rather than relying on prose alone.
+    const isFinalFiniteStep = Number.isFinite(maxSteps) && step === maxSteps && maxSteps > 1;
+    if (isFinalFiniteStep && !stepLimitWarned) {
       stepLimitWarned = true;
       append({
         role: "user",
@@ -860,7 +862,7 @@ export async function runAgent(opts: AgentRunOptions): Promise<AgentRunResult> {
         token,
         model: stepModel,
         messages: opts.messages,
-        tools: toolSchemas,
+        tools: isFinalFiniteStep ? [] : toolSchemas,
         thinking: opts.thinking,
         effort: opts.effort,
         apiFormat: routed?.apiFormat ?? opts.apiFormat,
