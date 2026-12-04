@@ -1,13 +1,18 @@
-import { execSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
-import { platform } from "node:os";
+import { closeSync, existsSync, lstatSync, mkdtempSync, openSync, writeSync } from "node:fs";
+import { platform, tmpdir } from "node:os";
 import { join } from "node:path";
+import { toWslPath } from "@deyin/host-core";
 import type { ToolContext, ToolDefinition, ToolShell } from "../types.js";
 import { asOptionalNumber, asOptionalString, asString, resolvePath, truncate } from "./util.js";
 
 const DEFAULT_TIMEOUT_S = 120;
 const MAX_TIMEOUT_S = 600;
+const STREAM_HEAD_CAP = 32 * 1024;
+const STREAM_TAIL_CAP = 64 * 1024;
+/** Max wait for leaked grandchild pipes to close after the direct child exits. */
+const PIPE_DRAIN_GRACE_MS = 2_000;
 
 /** A working directory that lives inside a WSL2 distro. */
 export interface WslLocation {
@@ -37,13 +42,165 @@ function shQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
+/** Single-quote a value for safe interpolation into a PowerShell command. */
+function psQuote(value: string): string {
+  return `'${value.replace(/'/g, "''")}'`;
+}
+
+function exeExists(filePath: string): boolean {
+  if (existsSync(filePath)) return true;
+  try {
+    lstatSync(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** First matching executable on PATH, or null. */
 function findOnPath(exe: string): string | null {
-  const sep = platform() === "win32" ? ";" : ":";
-  for (const dir of (process.env.PATH ?? "").split(sep)) {
-    if (dir && existsSync(join(dir, exe))) return join(dir, exe);
+  const isWin = platform() === "win32";
+  const sep = isWin ? ";" : ":";
+  const pathVal = process.env.PATH ?? (isWin ? process.env.Path : undefined) ?? "";
+  for (const rawDir of pathVal.split(sep)) {
+    const dir = rawDir.trim().replace(/^"+|"+$/g, "");
+    if (!dir) continue;
+    const candidate = join(dir, exe);
+    if (exeExists(candidate)) return candidate;
   }
   return null;
+}
+
+/** Kill a process tree without blocking the event loop. */
+function killProcessTree(pid: number | undefined, posix: boolean, fallbackKill: () => void): void {
+  if (pid && posix) {
+    try {
+      process.kill(-pid, "SIGKILL");
+      return;
+    } catch {
+      // group already gone or not a leader; fall back to the child itself
+    }
+  } else if (pid && !posix) {
+    try {
+      const killer = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], {
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      killer.unref?.();
+      killer.on("error", () => {
+        try {
+          fallbackKill();
+        } catch {
+          // already exited
+        }
+      });
+      return;
+    } catch {
+      // taskkill failed to spawn; fall back to the child itself
+    }
+  }
+  try {
+    fallbackKill();
+  } catch {
+    // already exited
+  }
+}
+
+/** Bounded output stream collector: keeps head + tail in RAM and spills overflow to a 0600 temp file. */
+class BoundedOutputCollector {
+  private head = "";
+  private tail = "";
+  private totalChars = 0;
+  private spilled = false;
+  private spillPath: string | null = null;
+  private spillFd: number | null = null;
+
+  constructor(
+    private readonly headCap = STREAM_HEAD_CAP,
+    private readonly tailCap = STREAM_TAIL_CAP,
+  ) {}
+
+  append(chunk: string): void {
+    if (!chunk) return;
+    this.totalChars += chunk.length;
+    if (!this.spilled) {
+      if (this.head.length + chunk.length <= this.headCap) {
+        this.head += chunk;
+        return;
+      }
+      const room = this.headCap - this.head.length;
+      if (room > 0) this.head += chunk.slice(0, room);
+      const overflow = chunk.slice(Math.max(0, room));
+      if (this.tail.length + overflow.length <= this.tailCap) {
+        this.tail += overflow;
+        return;
+      }
+      this.startSpill();
+      this.writeSpill(this.head);
+      this.writeSpill(this.tail);
+      this.writeSpill(overflow);
+      this.tail = (this.tail + overflow).slice(-this.tailCap);
+      return;
+    }
+    this.writeSpill(chunk);
+    this.tail = (this.tail + chunk).slice(-this.tailCap);
+  }
+
+  finish(): string {
+    if (this.spillFd !== null) {
+      try {
+        closeSync(this.spillFd);
+      } catch {
+        // ignore close error
+      }
+      this.spillFd = null;
+    }
+    if (!this.spilled) return this.head + this.tail;
+    const omitted = Math.max(0, this.totalChars - this.head.length - this.tail.length);
+    const note = this.spillPath
+      ? `\n... [${omitted} characters omitted; full output saved to ${this.spillPath}] ...\n`
+      : `\n... [${omitted} characters omitted] ...\n`;
+    return `${this.head}${note}${this.tail}`;
+  }
+
+  private startSpill(): void {
+    this.spilled = true;
+    try {
+      const dir = mkdtempSync(join(tmpdir(), "deyin-bash-"));
+      const file = join(dir, "output.log");
+      this.spillFd = openSync(file, "wx", 0o600);
+      this.spillPath = file;
+    } catch {
+      this.spillFd = null;
+      this.spillPath = null;
+    }
+  }
+
+  private writeSpill(text: string): void {
+    if (this.spillFd === null || !text) return;
+    try {
+      writeSync(this.spillFd, text, undefined, "utf8");
+    } catch {
+      try {
+        closeSync(this.spillFd);
+      } catch {
+        // ignore
+      }
+      this.spillFd = null;
+    }
+  }
+}
+
+function mergeWslEnv(existing: string | undefined, names: readonly string[]): string {
+  const parts = (existing ?? "").split(":").filter(Boolean);
+  const seen = new Set(parts.map((p) => p.split("/")[0]?.toUpperCase()));
+  for (const name of names) {
+    if (!seen.has(name.toUpperCase())) {
+      parts.push(name);
+      seen.add(name.toUpperCase());
+    }
+  }
+  return parts.join(":");
 }
 
 let cachedPowerShell: string | undefined;
@@ -169,9 +326,16 @@ interface ShellInvocation {
   env?: Record<string, string>;
 }
 
-/** The environment a command starts with: the process's, the shell's own additions, then the run's changes (`null` removes). */
+/** The environment a command starts with: the process's, non-interactive defaults, the shell's own additions, then the run's changes (`null` removes). */
 function spawnEnvironment(shellEnv: Record<string, string> | undefined, runEnv: Readonly<Record<string, string | null>> | undefined): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env, DEYIN_AGENT: "1", ...shellEnv };
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    DEYIN_AGENT: "1",
+    PAGER: "cat",
+    GIT_PAGER: "cat",
+    LESS: "-FRX",
+    ...shellEnv,
+  };
   for (const [name, value] of Object.entries(runEnv ?? {})) {
     if (value === null) delete env[name];
     else env[name] = value;
@@ -187,11 +351,13 @@ export interface VirtualEnvInfo {
 /**
  * Discovers a local Python virtual environment (.venv, venv, env) in the workspace
  * and returns its root directory and executable bin/Scripts directory.
+ * For WSL UNC workspaces on Windows, probes the POSIX layout and returns Linux paths.
  */
 export function resolveVirtualEnv(cwd: string): VirtualEnvInfo | null {
   if (!cwd) return null;
   const candidates = [".venv", "venv", "env", ".env"];
-  const isWin = platform() === "win32";
+  const wsl = parseWslPath(cwd);
+  const isWin = platform() === "win32" && !wsl;
   const binSubdir = isWin ? "Scripts" : "bin";
   const pythonExe = isWin ? "python.exe" : "python";
 
@@ -201,6 +367,9 @@ export function resolveVirtualEnv(cwd: string): VirtualEnvInfo | null {
     const exe = join(binDir, pythonExe);
     const pyvenv = join(venvRoot, "pyvenv.cfg");
     if (existsSync(exe) || (existsSync(pyvenv) && existsSync(binDir))) {
+      if (wsl) {
+        return { rootDir: toWslPath(venvRoot), binDir: toWslPath(binDir) };
+      }
       return { rootDir: venvRoot, binDir };
     }
   }
@@ -208,10 +377,11 @@ export function resolveVirtualEnv(cwd: string): VirtualEnvInfo | null {
 }
 
 function shellFor(command: string, cwd: string): ShellInvocation {
+  const wsl = platform() === "win32" ? parseWslPath(cwd) : null;
   const venv = resolveVirtualEnv(cwd);
   const pathSep = platform() === "win32" ? ";" : ":";
   const extraEnv: Record<string, string> = {};
-  if (venv) {
+  if (venv && !wsl) {
     extraEnv.VIRTUAL_ENV = venv.rootDir;
     const existingPath = process.env.PATH ?? process.env.Path ?? "";
     extraEnv.PATH = `${venv.binDir}${pathSep}${existingPath}`;
@@ -223,16 +393,17 @@ function shellFor(command: string, cwd: string): ShellInvocation {
   if (platform() === "win32") {
     // A project inside WSL2 (a \\wsl$ path) runs in its distro, matching the
     // integrated terminal; a native Windows path runs in PowerShell.
-    const wsl = parseWslPath(cwd);
     if (wsl) {
-      const script = `${BASH_NVM_BOOTSTRAP} cd ${shQuote(wsl.linuxPath)} && ${command}`;
+      const venvPrefix = venv
+        ? `export VIRTUAL_ENV=${shQuote(venv.rootDir)} PATH=${shQuote(venv.binDir)}:"$PATH"; `
+        : "";
+      const script = `${BASH_NVM_BOOTSTRAP} ${venvPrefix}cd ${shQuote(wsl.linuxPath)} && ${command}`;
       return {
         file: "wsl.exe",
         args: ["-d", wsl.distro, "bash", "-c", script],
-        // Share the agent marker into the distro so dotfiles can detect it.
+        // Share the agent marker and non-interactive pager defaults into the distro.
         env: {
-          WSLENV: process.env.WSLENV ? `${process.env.WSLENV}:DEYIN_AGENT` : "DEYIN_AGENT",
-          ...extraEnv,
+          WSLENV: mergeWslEnv(process.env.WSLENV, ["DEYIN_AGENT", "PAGER", "GIT_PAGER", "LESS"]),
         },
       };
     }
@@ -275,9 +446,9 @@ export async function executeShellCommand(
       if (venv && !command.includes("VIRTUAL_ENV") && !command.includes("activate")) {
         const isPwsh = platform() === "win32" && !parseWslPath(cwd);
         if (isPwsh) {
-          cmdToRun = `$env:VIRTUAL_ENV="${venv.rootDir}"; $env:PATH="${venv.binDir};$env:PATH"; ${command}`;
+          cmdToRun = `$env:VIRTUAL_ENV=${psQuote(venv.rootDir)}; $env:PATH=${psQuote(venv.binDir)}+';'+$env:PATH; ${command}`;
         } else {
-          cmdToRun = `export VIRTUAL_ENV="${venv.rootDir}" PATH="${venv.binDir}:$PATH"; ${command}`;
+          cmdToRun = `export VIRTUAL_ENV=${shQuote(venv.rootDir)} PATH=${shQuote(venv.binDir)}:"$PATH"; ${command}`;
         }
       }
       const result = await options.shell.run(cmdToRun, {
@@ -285,6 +456,7 @@ export async function executeShellCommand(
         timeoutS,
         signal: options.signal,
         onData: options.onData,
+        ...(options.env ? { env: options.env } : {}),
       });
       return { output: truncate(result.output), exitCode: result.exitCode };
     } catch (err) {
@@ -318,21 +490,16 @@ async function runCommandDetailed(
       windowsHide: true,
       detached: posix,
     });
-    let stdout = "";
-    let stderr = "";
+    const stdout = new BoundedOutputCollector();
+    const stderr = new BoundedOutputCollector(16 * 1024, 16 * 1024);
+    const outDecoder = new TextDecoder("utf-8");
+    const errDecoder = new TextDecoder("utf-8");
     let timedOut = false;
     let cancelled = false;
+    let drainTimer: NodeJS.Timeout | null = null;
 
     const killTree = (): void => {
-      if (posix && child.pid) {
-        try {
-          process.kill(-child.pid, "SIGKILL");
-          return;
-        } catch {
-          // group already gone or not a leader; fall back to the child itself
-        }
-      }
-      child.kill("SIGKILL");
+      killProcessTree(child.pid, posix, () => child.kill("SIGKILL"));
     };
 
     const timer = setTimeout(() => {
@@ -348,13 +515,15 @@ async function runCommandDetailed(
     else signal?.addEventListener("abort", onAbort, { once: true });
 
     child.stdout.on("data", (d: Buffer) => {
-      const text = d.toString("utf8");
-      stdout += text;
+      const text = outDecoder.decode(d, { stream: true });
+      if (!text) return;
+      stdout.append(text);
       onData?.(text);
     });
     child.stderr.on("data", (d: Buffer) => {
-      const text = d.toString("utf8");
-      stderr += text;
+      const text = errDecoder.decode(d, { stream: true });
+      if (!text) return;
+      stderr.append(text);
       onData?.(text);
     });
 
@@ -363,9 +532,21 @@ async function runCommandDetailed(
       if (resolved) return;
       resolved = true;
       clearTimeout(timer);
+      if (drainTimer) clearTimeout(drainTimer);
       signal?.removeEventListener("abort", onAbort);
-      let out = truncate(stdout);
-      if (stderr.trim().length > 0) out += `${out ? "\n" : ""}[stderr]\n${truncate(stderr, 10_000)}`;
+      const outTail = outDecoder.decode();
+      if (outTail) {
+        stdout.append(outTail);
+        onData?.(outTail);
+      }
+      const errTail = errDecoder.decode();
+      if (errTail) {
+        stderr.append(errTail);
+        onData?.(errTail);
+      }
+      let out = truncate(stdout.finish());
+      const errText = stderr.finish();
+      if (errText.trim().length > 0) out += `${out ? "\n" : ""}[stderr]\n${truncate(errText, 10_000)}`;
       if (timedOut) out += `\n(command timed out after ${timeoutS}s and was killed)`;
       else if (cancelled) out += "\n(command cancelled by the user)";
       else if (err) out += `\n(spawn error: ${err.message})`;
@@ -373,6 +554,17 @@ async function runCommandDetailed(
       resolvePromise({ output: out || "(no output)", exitCode: exitCode ?? (err || timedOut || cancelled ? 1 : 0) });
     };
 
+    // Bound pipe drain after the direct child exits so a detached grandchild holding
+    // stdout/stderr open cannot hang the bash tool indefinitely.
+    child.on("exit", (code) => {
+      if (resolved || drainTimer) return;
+      drainTimer = setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        finalize(code);
+      }, PIPE_DRAIN_GRACE_MS);
+      drainTimer.unref?.();
+    });
     child.on("error", (err) => finalize(null, err));
     child.on("close", (code) => finalize(code));
   });
@@ -390,6 +582,7 @@ function runBackgroundCommand(
     let resolved = false;
     let timedOut = false;
     let timer: NodeJS.Timeout | null = null;
+    let drainTimer: NodeJS.Timeout | null = null;
     let child;
     try {
       child = spawn(file, args, {
@@ -404,19 +597,7 @@ function runBackgroundCommand(
     }
 
     const killTree = (): void => {
-      if (!child || !child.pid) return;
-      if (posix) {
-        try {
-          process.kill(-child.pid, "SIGKILL");
-          return;
-        } catch { /* the group could not be signalled; fall back to killing the child itself */ }
-      } else {
-        try {
-          execSync(`taskkill /PID ${child.pid} /T /F`, { stdio: "ignore" });
-          return;
-        } catch { /* taskkill failed; fall back to killing the child itself */ }
-      }
-      try { child.kill("SIGKILL"); } catch { /* the child has already exited */ }
+      killProcessTree(child.pid, posix, () => child.kill("SIGKILL"));
     };
 
     if (timeoutS > 0) {
@@ -426,35 +607,52 @@ function runBackgroundCommand(
       }, timeoutS * 1000);
     }
 
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (d: Buffer) => (stdout += d.toString("utf8")));
-    child.stderr.on("data", (d: Buffer) => (stderr += d.toString("utf8")));
+    const stdout = new BoundedOutputCollector();
+    const stderr = new BoundedOutputCollector(16 * 1024, 16 * 1024);
+    const outDecoder = new TextDecoder("utf-8");
+    const errDecoder = new TextDecoder("utf-8");
+    child.stdout.on("data", (d: Buffer) => stdout.append(outDecoder.decode(d, { stream: true })));
+    child.stderr.on("data", (d: Buffer) => stderr.append(errDecoder.decode(d, { stream: true })));
 
     const finalize = (code: number | null, err?: Error): void => {
       if (resolved) return;
       resolved = true;
       if (timer) clearTimeout(timer);
+      if (drainTimer) clearTimeout(drainTimer);
 
       try {
         const remOut = child.stdout.read();
-        if (remOut) stdout += typeof remOut === "string" ? remOut : remOut.toString("utf8");
+        if (remOut) stdout.append(typeof remOut === "string" ? remOut : outDecoder.decode(remOut, { stream: true }));
       } catch { /* nothing more could be read from stdout */ }
       try {
         const remErr = child.stderr.read();
-        if (remErr) stderr += typeof remErr === "string" ? remErr : remErr.toString("utf8");
+        if (remErr) stderr.append(typeof remErr === "string" ? remErr : errDecoder.decode(remErr, { stream: true }));
       } catch { /* nothing more could be read from stderr */ }
+      const outTail = outDecoder.decode();
+      if (outTail) stdout.append(outTail);
+      const errTail = errDecoder.decode();
+      if (errTail) stderr.append(errTail);
 
       if (err) {
         resolve({ output: `spawn error: ${err.message}`, exitCode: null });
         return;
       }
-      let out = truncate(stdout);
-      if (stderr.trim().length > 0) out += `${out ? "\n" : ""}[stderr]\n${truncate(stderr, 10_000)}`;
+      let out = truncate(stdout.finish());
+      const errText = stderr.finish();
+      if (errText.trim().length > 0) out += `${out ? "\n" : ""}[stderr]\n${truncate(errText, 10_000)}`;
       if (timedOut) out += `${out ? "\n" : ""}(command timed out after ${timeoutS}s and was killed)`;
       resolve({ output: out || "(no output)", exitCode: timedOut ? 124 : code });
     };
 
+    child.on("exit", (code) => {
+      if (resolved || drainTimer) return;
+      drainTimer = setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        finalize(code);
+      }, PIPE_DRAIN_GRACE_MS);
+      drainTimer.unref?.();
+    });
     child.on("error", (err) => finalize(null, err));
     child.on("close", (code) => finalize(code));
   });

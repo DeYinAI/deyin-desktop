@@ -257,3 +257,33 @@ test("a null in ToolContext.env removes the variable from the command, and a lat
     delete process.env.DEYIN_TEST_KEPT;
   }
 });
+
+test("executeShellCommand forwards env to persistent ToolShell", async () => {
+  let receivedEnv: Readonly<Record<string, string | null>> | undefined;
+  const mockShell = {
+    async run(_command: string, opts: { env?: Readonly<Record<string, string | null>> }) {
+      receivedEnv = opts.env;
+      return { output: "ok", exitCode: 0 };
+    },
+  };
+  const res = await executeShellCommand("echo hi", process.cwd(), {
+    shell: mockShell,
+    env: { MY_TOKEN: "abc", REMOVED_KEY: null },
+  });
+  assert.equal(res.exitCode, 0);
+  assert.deepEqual(receivedEnv, { MY_TOKEN: "abc", REMOVED_KEY: null });
+});
+
+test("resolvePath collapses relative .. segments on WSL UNC and Windows paths", () => {
+  const unc = "\\\\wsl.localhost\\Ubuntu-22.04\\home\\user\\proj";
+  assert.equal(resolvePath(unc, "../other/file.ts"), "\\\\wsl.localhost\\Ubuntu-22.04\\home\\user\\other\\file.ts");
+  assert.equal(resolvePath("C:\\Users\\User\\proj", "..\\sibling\\a.txt"), "C:\\Users\\User\\sibling\\a.txt");
+});
+
+test("one-shot bash returns promptly even if a backgrounded child inherits stdout", { skip: !isPosix }, async () => {
+  const start = Date.now();
+  const res = await executeShellCommand("sleep 20 & echo fast-done", process.cwd(), { timeoutS: 15 });
+  const elapsed = Date.now() - start;
+  assert.ok(res.output.includes("fast-done"), `got: ${res.output}`);
+  assert.ok(elapsed < 8_000, `expected prompt completion via pipe-drain grace, took ${elapsed}ms`);
+});

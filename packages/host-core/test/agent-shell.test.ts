@@ -1,9 +1,18 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { AgentShell, agentShellAvailable } from "../src/host/agent-shell.js";
+import {
+  AgentShell,
+  agentShellAvailable,
+  BoundedCapture,
+  buildPowerShellBeginCommand,
+  buildPowerShellMarkerSetup,
+  mergeWslEnv,
+  StreamSanitizer,
+  wrapCommandWithEnv,
+} from "../src/host/agent-shell.js";
 
 const isPosix = process.platform !== "win32";
 
@@ -189,4 +198,98 @@ test("dispose reaps the shell's whole process group", { skip: !isPosix }, async 
     shell.dispose();
     rmSync(cwd, { recursive: true, force: true });
   }
+});
+
+test("AgentShell applies scoped env overrides without leaking them across calls", { skip: !isPosix }, async () => {
+  await withShell(async (shell) => {
+    const withEnv = await shell.run('printf "%s|%s" "$DEYIN_SCOPED_KEY" "${DEYIN_SCOPED_DEL-unset}"', {
+      timeoutS: 10,
+      env: { DEYIN_SCOPED_KEY: "secret-val", DEYIN_SCOPED_DEL: null },
+    });
+    assert.equal(withEnv.exitCode, 0);
+    assert.ok(withEnv.output.includes("secret-val|unset"), `got: ${withEnv.output}`);
+
+    const after = await shell.run('printf "%s" "${DEYIN_SCOPED_KEY-gone}"', { timeoutS: 10 });
+    assert.equal(after.exitCode, 0);
+    assert.ok(after.output.includes("gone"), `scoped env leaked: ${after.output}`);
+  });
+});
+
+test("AgentShell sets non-interactive pager defaults", { skip: !isPosix }, async () => {
+  await withShell(async (shell) => {
+    const res = await shell.run('printf "%s|%s" "$PAGER" "$GIT_PAGER"', { timeoutS: 10 });
+    assert.equal(res.exitCode, 0);
+    assert.ok(res.output.includes("cat|cat"), `got: ${res.output}`);
+  });
+});
+
+test("StreamSanitizer cleanly strips CSI, OSC, and charset escapes split across chunk boundaries", () => {
+  const s = new StreamSanitizer();
+  const chunks = [
+    "hello \x1b",
+    "[38;5;",
+    "196mred\x1b[0m",
+    " \x1b]0;win",
+    "dow title\x07done",
+    "\x1b(",
+    "B!",
+  ];
+  const out = chunks.map((c) => s.push(c)).join("") + s.flush();
+  assert.equal(out, "hello red done!");
+});
+
+test("BoundedCapture bounds memory and spills oversized output to a 0600 file", () => {
+  const cap = new BoundedCapture();
+  const big = "A".repeat(40_000) + "MIDDLE".repeat(12_000) + "TAIL_ERROR_LINE";
+  cap.append(big);
+  const out = cap.finish();
+  assert.ok(out.startsWith("AAAA"));
+  assert.ok(out.endsWith("TAIL_ERROR_LINE"));
+  const spillMatch = /full output saved to ([^\]]+)\]/.exec(out);
+  assert.ok(spillMatch, `expected spill path in: ${out.slice(31_900, 32_300)}`);
+  const spillPath = spillMatch![1]!;
+  try {
+    assert.equal(existsSync(spillPath), true);
+    assert.equal(readFileSync(spillPath, "utf8"), big);
+  } finally {
+    rmSync(dirname(spillPath), { recursive: true, force: true });
+  }
+});
+
+test("mergeWslEnv merges Windows WSLENV names without duplicates", () => {
+  assert.equal(mergeWslEnv(undefined, ["DEYIN_AGENT", "PAGER"]), "DEYIN_AGENT:PAGER");
+  assert.equal(
+    mergeWslEnv("PATH/l:deyin_agent:FOO/u", ["DEYIN_AGENT", "PAGER", "GIT_PAGER", "LESS"]),
+    "PATH/l:deyin_agent:FOO/u:PAGER:GIT_PAGER:LESS",
+  );
+});
+
+test("wrapCommandWithEnv safely quotes bash and PowerShell overrides and skips invalid keys", () => {
+  const bashWrapped = wrapCommandWithEnv("echo $TOK", "bash", {
+    TOK: "a'b",
+    DROP_ME: null,
+    "BAD-KEY": "ignored",
+  });
+  assert.ok(bashWrapped.includes("export TOK='a'\\''b'"));
+  assert.ok(bashWrapped.includes("unset DROP_ME"));
+  assert.ok(!bashWrapped.includes("BAD-KEY"));
+
+  const psWrapped = wrapCommandWithEnv("Write-Output $env:TOK", "powershell", {
+    TOK: "it's",
+    DROP_ME: null,
+  });
+  assert.ok(psWrapped.includes("$env:TOK='it''s'"));
+  assert.ok(psWrapped.includes("Remove-Item -Path 'Env:DROP_ME'"));
+  assert.ok(psWrapped.includes("finally {"));
+});
+
+test("PowerShell marker scripts use [char]27/[char]7 (PS 5.1+ compatible) and never raw ESC or PS7-only backtick-e", () => {
+  const setup = buildPowerShellMarkerSetup();
+  assert.ok(setup.includes("$([char]27)]6969;e;$code$([char]7)"));
+  assert.ok(!setup.includes("`e"), "must not use PS7-only `e escape");
+  assert.ok(!setup.includes("\x1b"), "must not embed literal ESC in echoed source");
+
+  const begin = buildPowerShellBeginCommand("Get-Location");
+  assert.ok(begin.includes("$([char]27)]6969;b$([char]7)"));
+  assert.ok(!begin.includes("\x1b"), "echoed command text must never contain literal BEGIN_MARKER");
 });

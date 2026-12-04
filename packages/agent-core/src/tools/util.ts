@@ -41,15 +41,26 @@ export function resolvePath(cwd: string, path: string): string {
     return toWslPath(path);
   }
 
-  // 4. Windows drive paths or UNC paths: resolve relative paths preserving format
+  // 4. Windows drive paths or UNC paths: resolve relative paths preserving format and collapsing . / ..
   if (/^[a-zA-Z]:[\\/]/.test(cwd) || cwd.startsWith("\\\\") || cwd.startsWith("//")) {
     if (path.startsWith("/") || path.startsWith("\\") || /^[a-zA-Z]:[\\/]/.test(path)) {
       return path;
     }
     const sep = cwd.includes("/") && !cwd.includes("\\") ? "/" : "\\";
-    const cleanCwd = cwd.replace(/[\\/]+$/, "");
-    const cleanPath = path.replace(/^[\\/]+/, "").replace(/\//g, sep);
-    return `${cleanCwd}${sep}${cleanPath}`;
+    const uncMatch = /^([\\/]{2}[^\\/]+[\\/][^\\/]+)(?:[\\/](.*))?$/.exec(cwd);
+    const driveMatch = /^([a-zA-Z]:)(?:[\\/](.*))?$/.exec(cwd);
+    const prefix = uncMatch ? uncMatch[1]! : driveMatch ? driveMatch[1]! : "";
+    const baseTail = (uncMatch ? uncMatch[2] : driveMatch ? driveMatch[2] : cwd) ?? "";
+    const segments: string[] = [];
+    for (const seg of [...baseTail.split(/[\\/]+/), ...path.split(/[\\/]+/)]) {
+      if (!seg || seg === ".") continue;
+      if (seg === "..") {
+        if (segments.length > 0) segments.pop();
+        continue;
+      }
+      segments.push(seg);
+    }
+    return segments.length > 0 ? `${prefix}${sep}${segments.join(sep)}` : `${prefix}${sep}`;
   }
 
   return isAbsolute(path) ? path : resolve(cwd, path);

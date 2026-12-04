@@ -77,6 +77,8 @@ export interface ToolShell {
       timeoutS: number;
       signal?: AbortSignal;
       onData?: (delta: string) => void;
+      /** Extra environment for this command, over the shell's own; `null` removes. */
+      env?: Readonly<Record<string, string | null>>;
     },
   ): Promise<{ output: string; exitCode: number | null }>;
 }

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
-import { platform } from "node:os";
+import { closeSync, existsSync, mkdtempSync, openSync, writeSync } from "node:fs";
+import { platform, tmpdir } from "node:os";
+import { join } from "node:path";
 import { detectEnv, findPwsh, resolveShellInfo } from "./env.js";
 import type { TerminalEvents } from "./pty.js";
 import { preferWslShellForCwd, toWslPath, windowsSpawnCwd, wslLaunchArgs, wslUncDistro } from "./wsl-path.js";
@@ -36,6 +37,12 @@ const ANY_MARKER_RE = /\x1b\]6969;[be](?:;-?\d+)?\x07/g;
 const ANSI_RE = /\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-9;?]*[a-zA-Z]|\([0-9A-Za-z])/g;
 
 const SCROLLBACK_CAP = 256 * 1024;
+/** Cap in-memory per-command output to protect Electron main heap; overflow spills to disk. */
+const OUTPUT_HEAD_CAP = 32 * 1024;
+const OUTPUT_TAIL_CAP = 64 * 1024;
+const WAIT_BUF_CAP = 64 * 1024;
+const SANITIZER_PENDING_CAP = 512;
+const VALID_ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 /** One-shot spawn sync (marker install + sentinel echo). */
 const SPAWN_SYNC_TIMEOUT_MS = 8_000;
 /** Prompt wait during command interrupt / post-spawn cd. */
@@ -55,6 +62,8 @@ export interface AgentShellRunOptions {
   signal?: AbortSignal;
   /** Live output chunks with OSC markers stripped (for chat tool cards). */
   onData?: (delta: string) => void;
+  /** Scoped per-command environment overrides (`null` removes for this command). */
+  env?: Readonly<Record<string, string | null>>;
 }
 
 export interface AgentShellRunResult {
@@ -100,6 +109,8 @@ interface AgentShellTarget {
   file: string;
   args: string[];
   kind: "bash" | "powershell";
+  /** True when spawned through wsl.exe from a Windows host. */
+  isWsl?: boolean;
   /** Host path -> path the spawned shell understands (identity outside WSL). */
   mapPath: (p: string) => string;
   /** Host path -> working directory node-pty can spawn in (identity outside WSL). */
@@ -191,6 +202,7 @@ async function agentShellExecutable(shellId: string | undefined, cwd: string): P
         "--noprofile",
       ],
       kind: "bash",
+      isWsl: true,
       mapPath: toWslPath,
       spawnCwd: windowsSpawnCwd,
     };
@@ -218,6 +230,221 @@ function stripAnsi(text: string): string {
 
 function cleanOutput(text: string): string {
   return stripAnsi(stripMarkers(text));
+}
+
+/**
+ * Carry-state streaming ANSI/OSC/CSI/charset sanitizer. Holds back incomplete
+ * escape sequences split across PTY chunks so raw ESC/[ fragments never leak
+ * into model-facing output and following text is never swallowed.
+ */
+export class StreamSanitizer {
+  private pending = "";
+
+  push(chunk: string): string {
+    const text = this.pending + chunk;
+    this.pending = "";
+    const splitAt = findIncompleteEscapeIndex(text);
+    if (splitAt >= 0) {
+      const tail = text.slice(splitAt);
+      if (tail.length <= SANITIZER_PENDING_CAP) {
+        this.pending = tail;
+        return cleanOutput(text.slice(0, splitAt));
+      }
+      // Malformed / unterminated escape longer than cap: flush safely.
+    }
+    return cleanOutput(text);
+  }
+
+  flush(): string {
+    if (!this.pending) return "";
+    const tail = this.pending;
+    this.pending = "";
+    return cleanOutput(tail);
+  }
+}
+
+/** Index of a trailing incomplete ESC/CSI/OSC/DCS/charset sequence, or -1. */
+function findIncompleteEscapeIndex(text: string): number {
+  const esc = text.lastIndexOf("\x1b");
+  if (esc < 0) return -1;
+  const tail = text.slice(esc);
+  // Lone ESC at end of chunk
+  if (tail.length === 1) return esc;
+  const second = tail[1];
+  // CSI: ESC [ params intermediate final (0x40-0x7E)
+  if (second === "[") {
+    for (let i = 2; i < tail.length; i++) {
+      const c = tail.charCodeAt(i);
+      if (c >= 0x40 && c <= 0x7e) return -1;
+    }
+    return esc;
+  }
+  // OSC: ESC ] ... (BEL or ST = ESC \)
+  if (second === "]") {
+    if (tail.includes("\x07") || tail.includes("\x1b\\")) return -1;
+    return esc;
+  }
+  // DCS/APC/PM/SOS: ESC P / _ / ^ / X ... ST (ESC \)
+  if (second === "P" || second === "_" || second === "^" || second === "X") {
+    if (tail.includes("\x1b\\")) return -1;
+    return esc;
+  }
+  // Charset designation: ESC ( / ) / * / + <char>
+  if (second === "(" || second === ")" || second === "*" || second === "+") {
+    return tail.length < 3 ? esc : -1;
+  }
+  return -1;
+}
+
+/** Bounded output collector: keeps head + rolling tail in memory and spills full overflow to a 0600 file. */
+export class BoundedCapture {
+  private head = "";
+  private tail = "";
+  private totalChars = 0;
+  private spilled = false;
+  private spillPath: string | null = null;
+  private spillFd: number | null = null;
+
+  append(chunk: string): void {
+    if (!chunk) return;
+    this.totalChars += chunk.length;
+    if (!this.spilled) {
+      if (this.head.length + chunk.length <= OUTPUT_HEAD_CAP) {
+        this.head += chunk;
+        return;
+      }
+      const room = OUTPUT_HEAD_CAP - this.head.length;
+      if (room > 0) {
+        this.head += chunk.slice(0, room);
+      }
+      const overflow = chunk.slice(Math.max(0, room));
+      if (this.tail.length + overflow.length <= OUTPUT_TAIL_CAP) {
+        this.tail += overflow;
+        return;
+      }
+      this.startSpill();
+      this.writeSpill(this.head);
+      this.writeSpill(this.tail);
+      this.writeSpill(overflow);
+      this.tail = (this.tail + overflow).slice(-OUTPUT_TAIL_CAP);
+      return;
+    }
+    this.writeSpill(chunk);
+    this.tail = (this.tail + chunk).slice(-OUTPUT_TAIL_CAP);
+  }
+
+  finish(): string {
+    if (this.spillFd !== null) {
+      try {
+        closeSync(this.spillFd);
+      } catch {
+        // ignore close error
+      }
+      this.spillFd = null;
+    }
+    if (!this.spilled) return this.head + this.tail;
+    const omitted = Math.max(0, this.totalChars - this.head.length - this.tail.length);
+    const note = this.spillPath
+      ? `\n... [${omitted} characters omitted; full output saved to ${this.spillPath}] ...\n`
+      : `\n... [${omitted} characters omitted] ...\n`;
+    return `${this.head}${note}${this.tail}`;
+  }
+
+  private startSpill(): void {
+    this.spilled = true;
+    try {
+      const dir = mkdtempSync(join(tmpdir(), "deyin-cmd-"));
+      const file = join(dir, "output.log");
+      this.spillFd = openSync(file, "wx", 0o600);
+      this.spillPath = file;
+    } catch {
+      this.spillFd = null;
+      this.spillPath = null;
+    }
+  }
+
+  private writeSpill(text: string): void {
+    if (this.spillFd === null || !text) return;
+    try {
+      writeSync(this.spillFd, text, undefined, "utf8");
+    } catch {
+      try {
+        closeSync(this.spillFd);
+      } catch {
+        // ignore
+      }
+      this.spillFd = null;
+    }
+  }
+}
+
+/** Merge variable names into Windows WSLENV without duplicates. */
+export function mergeWslEnv(existing: string | undefined, names: readonly string[]): string {
+  const parts = (existing ?? "").split(":").filter(Boolean);
+  const existingKeys = new Set(parts.map((p) => p.split("/")[0]?.toUpperCase()));
+  for (const name of names) {
+    if (!existingKeys.has(name.toUpperCase())) {
+      parts.push(name);
+      existingKeys.add(name.toUpperCase());
+    }
+  }
+  return parts.join(":");
+}
+
+/** Escape a value for a PowerShell single-quoted literal. */
+function escapePowerShellSingleQuotes(value: string): string {
+  return value.replace(/'/g, "''");
+}
+
+/** PowerShell 5.1 & 7 compatible prompt marker setup (uses [char]27/[char]7, never PS7-only `e). */
+export function buildPowerShellMarkerSetup(): string {
+  return [
+    "function prompt {",
+    "  $code = 0; if (-not $?) { $code = if ($null -ne $LASTEXITCODE) { $LASTEXITCODE } else { 1 } };",
+    '  [Console]::Write("$([char]27)]6969;e;$code$([char]7)");',
+    '  "deyin> "',
+    "}",
+    "\r",
+  ].join(" ");
+}
+
+/** PowerShell 5.1 & 7 compatible begin-marker command prefix (echo text never contains literal ESC). */
+export function buildPowerShellBeginCommand(command: string): string {
+  return `[Console]::Write("$([char]27)]6969;b$([char]7)"); ${command}\r`;
+}
+
+/** Scope per-command environment overrides so credentials/overrides take effect without leaking past the call. */
+export function wrapCommandWithEnv(
+  command: string,
+  kind: "bash" | "powershell",
+  env: Readonly<Record<string, string | null>> | undefined,
+): string {
+  if (!env) return command;
+  const entries = Object.entries(env).filter(([k]) => VALID_ENV_KEY_RE.test(k));
+  if (entries.length === 0) return command;
+
+  if (kind === "powershell") {
+    const save: string[] = ["$__deyinEnv=@{}"];
+    const apply: string[] = [];
+    const restore: string[] = [];
+    for (const [key, val] of entries) {
+      save.push(`$__deyinEnv['${key}']=[Environment]::GetEnvironmentVariable('${key}','Process')`);
+      if (val === null) {
+        apply.push(`Remove-Item -Path 'Env:${key}' -ErrorAction SilentlyContinue`);
+      } else {
+        apply.push(`$env:${key}='${escapePowerShellSingleQuotes(val)}'`);
+      }
+      restore.push(
+        `if ($null -eq $__deyinEnv['${key}']) { Remove-Item -Path 'Env:${key}' -ErrorAction SilentlyContinue } else { $env:${key}=$__deyinEnv['${key}'] }`,
+      );
+    }
+    return `${save.join("; ")}; try { ${apply.join("; ")}; ${command} } finally { ${restore.join("; ")}; Remove-Variable __deyinEnv -ErrorAction SilentlyContinue }`;
+  }
+
+  const setup = entries
+    .map(([key, val]) => (val === null ? `unset ${key}` : `export ${key}='${escapeSingleQuotes(val)}'`))
+    .join("; ");
+  return `( ${setup}; ${command}\n)`;
 }
 
 function escapeSingleQuotes(path: string): string {
@@ -351,12 +578,24 @@ export class AgentShell {
     this.mapPath = target.mapPath;
     const startCwd = target.spawnCwd(this.cwd);
 
+    const spawnEnv: Record<string, string | undefined> = {
+      ...process.env,
+      DEYIN_AGENT: "1",
+      TERM: "xterm-256color",
+      PAGER: "cat",
+      GIT_PAGER: "cat",
+      LESS: "-FRX",
+    };
+    if (target.isWsl) {
+      spawnEnv.WSLENV = mergeWslEnv(process.env.WSLENV, ["DEYIN_AGENT", "PAGER", "GIT_PAGER", "LESS"]);
+    }
+
     const term = pty.spawn(target.file, target.args, {
       name: "xterm-color",
       cols: this.cols,
       rows: this.rows,
       cwd: startCwd,
-      env: { ...process.env, DEYIN_AGENT: "1", TERM: "xterm-256color" },
+      env: spawnEnv,
     });
     this.term = term;
 
@@ -400,7 +639,7 @@ export class AgentShell {
     try {
       const synced = this.waitForSentinelPrompt(sentinel, SPAWN_SYNC_TIMEOUT_MS);
       if (this.kind === "powershell") {
-        term.write(`Write-Output '${sentinel}'\r`);
+        term.write(`[Console]::Write("$([char]27)]6969;b$([char]7)"); Write-Output '${sentinel}'\r`);
       } else {
         term.write(`printf '\\033]6969;b\\007'; echo ${sentinel}\n`);
       }
@@ -435,16 +674,7 @@ export class AgentShell {
 
   private writeMarkerSetup(term: IPty): void {
     if (this.kind === "powershell") {
-      term.write(
-        [
-          "function prompt {",
-          "  $code = 0; if (-not $?) { $code = if ($null -ne $LASTEXITCODE) { $LASTEXITCODE } else { 1 } };",
-          '  Write-Host -NoNewline ("`e]6969;e;$code`a");',
-          '  "deyin> "',
-          "}",
-          "\r",
-        ].join(" "),
-      );
+      term.write(buildPowerShellMarkerSetup());
       return;
     }
     // bash/sh: PS0 fires just before command execution; PS1 after with exit code.
@@ -456,7 +686,8 @@ export class AgentShell {
       'fi;',
       '[ -d "$HOME/.local/bin" ] && export PATH="$HOME/.local/bin:$PATH";',
       '[ -d "$HOME/bin" ] && export PATH="$HOME/bin:$PATH";',
-      "PS0=$'\\033]6969;b\\007'; PS1=$'\\033]6969;e;${?}\\007deyin$ '; set +H; export PS0 PS1\n",
+      "export PAGER=cat GIT_PAGER=cat LESS=-FRX;",
+      "PS0=$'\\033]6969;b\\007'; PS1=$'\\033]6969;e;${?}\\007deyin$ '; PS2=''; set +H; export PS0 PS1 PS2\n",
     ].join(" ");
     term.write(bashBootstrap);
   }
@@ -466,6 +697,7 @@ export class AgentShell {
       let buf = "";
       const onData = (chunk: string) => {
         buf += chunk;
+        if (buf.length > WAIT_BUF_CAP) buf = buf.slice(-WAIT_BUF_CAP);
         const m = END_MARKER_RE.exec(buf);
         if (m) {
           cleanup();
@@ -494,11 +726,11 @@ export class AgentShell {
   private waitForSentinelPrompt(needle: string, timeoutMs: number): Promise<number> {
     return new Promise((resolve, reject) => {
       let buf = "";
-      // PowerShell has no PS0 equivalent and never emits BEGIN_MARKER; capture immediately.
-      let sawBegin = this.kind === "powershell";
+      let sawBegin = false;
       let sawNeedle = false;
       const onData = (chunk: string) => {
         buf += chunk;
+        if (buf.length > WAIT_BUF_CAP) buf = buf.slice(-WAIT_BUF_CAP);
         // PTYs echo the command before executing it. That echoed line contains
         // the sentinel too, so only accept the sentinel after the OSC begin
         // marker emitted immediately before command output.
@@ -543,9 +775,9 @@ export class AgentShell {
   private async runExclusive(command: string, opts: AgentShellRunOptions): Promise<AgentShellRunResult> {
     if (this.disposed) throw new Error("AgentShell has been disposed.");
     // Was the PTY up and prompt-synced before this call? If not, the command may
- // slip through before output capture starts (see the guard below).
- const wasReady = this.ready && this.term !== null;
- await this.ensureStarted();
+    // slip through before output capture starts (see the guard below).
+    const wasReady = this.ready && this.term !== null;
+    await this.ensureStarted();
 
     let restarted = false;
     if (opts.cwd && opts.cwd !== this.cwd) {
@@ -561,14 +793,15 @@ export class AgentShell {
       this.cwd = opts.cwd;
     }
 
-    const result = await this.execOnce(command, opts.timeoutS, opts.signal, opts.onData);
+    const commandWithEnv = wrapCommandWithEnv(command, this.kind, opts.env);
+    const result = await this.execOnce(commandWithEnv, opts.timeoutS, opts.signal, opts.onData);
     // A command that runs while the shell is still syncing its prompt markers can
- // finish before capture starts, surfacing as a silent empty result. Label it
- // so the model retries instead of concluding the command printed nothing.
- if (!wasReady && result.exitCode === 0 && !result.output.trim()) {
- result.output = "(no output captured \u2014 the shell was still starting; run the command again)";
- }
- return { ...result, restarted: restarted || result.restarted };
+    // finish before capture starts, surfacing as a silent empty result. Label it
+    // so the model retries instead of concluding the command printed nothing.
+    if (!wasReady && result.exitCode === 0 && !result.output.trim()) {
+      result.output = "(no output captured \u2014 the shell was still starting; run the command again)";
+    }
+    return { ...result, restarted: restarted || result.restarted };
   }
 
   private cdCommand(cwd: string): string {
@@ -591,18 +824,18 @@ export class AgentShell {
       }
 
       let raw = "";
-      // PowerShell has no PS0 equivalent — start capturing immediately.
-      let capturing = this.kind === "powershell";
-      let output = "";
+      let capturing = false;
+      const sanitizer = new StreamSanitizer();
+      const capture = new BoundedCapture();
       let settled = false;
       let timedOut = false;
       let cancelled = false;
       let restarted = false;
 
       const emitClean = (chunk: string) => {
-        const clean = cleanOutput(chunk);
+        const clean = sanitizer.push(chunk);
         if (!clean) return;
-        output += clean;
+        capture.append(clean);
         onData?.(clean);
       };
 
@@ -618,6 +851,7 @@ export class AgentShell {
               finish(Number(endMatch[1]));
               return;
             }
+            if (raw.length > WAIT_BUF_CAP) raw = raw.slice(-WAIT_BUF_CAP);
             return;
           }
           capturing = true;
@@ -631,9 +865,9 @@ export class AgentShell {
           finish(Number(endMatch[1]));
           return;
         }
-        // Hold back a possible incomplete trailing OSC sequence.
+        // Hold back a possible incomplete trailing OSC end marker (`\x1b]6969;e;...`).
         const incomplete = raw.lastIndexOf("\x1b]");
-        if (incomplete >= 0 && incomplete > raw.length - 32) {
+        if (incomplete >= 0 && incomplete > raw.length - 48) {
           emitClean(raw.slice(0, incomplete));
           raw = raw.slice(incomplete);
         } else {
@@ -650,9 +884,14 @@ export class AgentShell {
         if (settled) return;
         settled = true;
         cleanup();
-        let out = output.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-        // Drop echoed command line if it leaked in (common with some PSReadLine setups).
-        out = out.replace(/\ndeyin[$>]\s*$/g, "").trimEnd();
+        const tail = sanitizer.flush();
+        if (tail) {
+          capture.append(tail);
+          onData?.(tail);
+        }
+        let out = capture.finish().replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+        // Drop echoed prompt line if it leaked in.
+        out = out.replace(/(?:^|\n)deyin[$>]\s*$/g, "").trimEnd();
         if (timedOut) out += `${out ? "\n" : ""}(command timed out after ${timeoutS}s and was killed)`;
         else if (cancelled) out += `${out ? "\n" : ""}(command cancelled by the user)`;
         if (restarted) out += `${out ? "\n" : ""}(shell restarted; environment reset)`;
@@ -721,7 +960,9 @@ export class AgentShell {
       signal?.addEventListener("abort", onAbort, { once: true });
 
       if (this.kind === "powershell") {
-        this.term.write(`Write-Host -NoNewline ("\`e]6969;b\`a"); ${command}\r`);
+        // Emit BEGIN_MARKER dynamically via [char]27/[char]7 so the ConPTY echo of the
+        // command text never triggers capture prematurely and PS 5.1 + 7 both work.
+        this.term.write(buildPowerShellBeginCommand(command));
       } else {
         this.term.write(`printf '\\033]6969;b\\007'; ${command}\n`);
       }
