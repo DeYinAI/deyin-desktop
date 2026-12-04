@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { themeByName, type CodeTheme } from "../code.js";
 import { writeClipboardText } from "../clipboard.js";
 import { useT } from "../i18n.js";
@@ -465,7 +465,7 @@ function StreamingText({ text }: { text: string }) {
   );
 }
 
-function EventRow({
+const EventRow = memo(function EventRow({
   event,
   eventIndex,
   codeTheme,
@@ -840,7 +840,7 @@ function EventRow({
     default:
       return null;
   }
-}
+});
 
 /** Assistant bubble with its action row: copy, feedback, fork-from-here. */
 function AssistantMessage({

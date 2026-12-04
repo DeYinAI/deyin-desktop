@@ -1,4 +1,4 @@
-import { Children, isValidElement, type ReactElement, type ReactNode } from "react";
+import { Children, isValidElement, memo, type ReactElement, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { CodeBlock, type CodeTheme } from "../code.js";
@@ -48,7 +48,7 @@ function flattenText(node: ReactNode): string {
  * Assistant markdown: GFM (tables, task lists, strikethrough) with code fences
  * rendered through the themed CodeBlock so Appearance settings keep applying.
  */
-export function Markdown({
+export const Markdown = memo(function Markdown({
   text,
   theme,
   display,
@@ -81,7 +81,7 @@ export function Markdown({
       )}
     </div>
   );
-}
+});
 
 function MarkdownBlock({ text, theme, display, workspaceRoot, homeDir, onOpenWorkspaceFile }: MarkdownProps) {
   return (
