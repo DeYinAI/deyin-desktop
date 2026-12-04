@@ -79,9 +79,7 @@ code {
   display: flex;
   flex-direction: column;
   height: 100vh;
-}
-
-.app {
+  height: 100dvh;
   background: var(--color-bg);
 }
 
@@ -881,6 +879,7 @@ code {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   padding-bottom: 10px;
 }
 
@@ -922,8 +921,11 @@ code {
 }
 
 .sidebar__filter {
+  display: block;
+  box-sizing: border-box;
   margin: 0 var(--sb-inset) 6px;
   width: calc(100% - 2 * var(--sb-inset));
+  max-width: calc(100% - 2 * var(--sb-inset));
   padding: 6px 9px;
   font-size: 13px;
 }
@@ -4628,7 +4630,9 @@ body.is-resizing-ew {
   display: grid;
   grid-template-columns: 250px 1fr;
   height: 100vh;
+  height: 100dvh;
   padding: 10px 10px 10px 0;
+  background: var(--color-bg);
 }
 
 .settings__nav {
@@ -4677,6 +4681,8 @@ body.is-resizing-ew {
 
 .settings__content {
   overflow-y: auto;
+  overflow-x: hidden;
+  contain: paint;
   padding: 28px 40px 72px;
   background: var(--color-surface);
   border: none;
