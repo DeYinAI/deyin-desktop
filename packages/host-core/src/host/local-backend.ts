@@ -1,9 +1,18 @@
-import { readdir } from "node:fs/promises";
+import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { DirectoryEntry, FileNode, WorkspaceLocation } from "../types.js";
 import { readTextFile, readTree, writeTextFile } from "./files.js";
 import { assertInsideRoot } from "./paths.js";
 import type { HostBackend } from "./backend.js";
+
+/** Join child name preserving the directory's separator style (avoids mixed \/ on forward-slash UNC paths). */
+function joinPreservingSep(dir: string, name: string): string {
+  if (dir.startsWith("//") || (dir.includes("/") && !dir.includes("\\"))) {
+    const clean = dir.replace(/\/+$/, "");
+    return clean ? `${clean}/${name}` : `/${name}`;
+  }
+  return join(dir, name);
+}
 
 /** Local disk workspace backed by node:fs. */
 export class LocalHostBackend implements HostBackend {
@@ -22,7 +31,22 @@ export class LocalHostBackend implements HostBackend {
   }
 
   async connect(): Promise<void> {
-    /* local is always connected */
+    let info;
+    try {
+      info = await stat(this.location.root);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === "ENOENT") {
+        throw new Error(`Folder not found: ${this.location.root}`, { cause: err });
+      }
+      if (code === "EACCES" || code === "EPERM") {
+        throw new Error(`Permission denied: ${this.location.root}`, { cause: err });
+      }
+      throw err;
+    }
+    if (!info.isDirectory()) {
+      throw new Error(`Path is not a folder: ${this.location.root}`);
+    }
   }
 
   async disconnect(): Promise<void> {
@@ -30,15 +54,10 @@ export class LocalHostBackend implements HostBackend {
   }
 
   async listDirectory(dir: string): Promise<DirectoryEntry[]> {
-    let entries;
-    try {
-      entries = await readdir(dir, { withFileTypes: true });
-    } catch {
-      return [];
-    }
+    const entries = await readdir(dir, { withFileTypes: true });
     const rows: DirectoryEntry[] = [];
     for (const entry of entries) {
-      const full = join(dir, entry.name);
+      const full = joinPreservingSep(dir, entry.name);
       if (entry.isDirectory()) {
         rows.push({ name: entry.name, path: full, kind: "directory" });
       } else if (entry.isFile()) {

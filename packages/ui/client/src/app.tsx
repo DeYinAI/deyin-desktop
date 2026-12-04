@@ -1058,6 +1058,7 @@ export function App() {
 
   const [connecting, setConnecting] = useState(false);
   const [connectError, setConnectError] = useState<string | null>(null);
+  const [workspaceError, setWorkspaceError] = useState<string | null>(null);
 
   const refreshSession = useCallback(async () => {
  const profile = await window.deyin.auth.getUser();
@@ -1149,7 +1150,13 @@ export function App() {
 
   const openWorkspaceLocal = useCallback(
     async (root: string) => {
-      await window.deyin.workspace.setRoot(root);
+      try {
+        await window.deyin.workspace.setRoot(root);
+      } catch (err) {
+        setWorkspaceError(err instanceof Error ? err.message : String(err));
+        return;
+      }
+      setWorkspaceError(null);
       const location: WorkspaceLocation = { kind: "local", root };
       const project = ensureFolderProject(location, root);
       setActiveProjectId(project.id);
@@ -1173,20 +1180,38 @@ export function App() {
 
   const selectProject = useCallback(
     async (projectId: string) => {
-      setActiveProjectId(projectId);
       const project = projects.find((p) => p.id === projectId);
       if (!project) return;
       const loc = projectLocation(project);
       if (loc?.kind === "remote") {
-        const state = await window.deyin.workspace.connectRemote(loc.hostId, loc.root);
-        setWorkspaceState(state);
-        if (state.connected) setWorkspaceRoot(state.location?.kind === "remote" ? state.location.root : state.label);
+        try {
+          const state = await window.deyin.workspace.connectRemote(loc.hostId, loc.root);
+          setWorkspaceState(state);
+          if (!state.connected) {
+            setWorkspaceError(state.error ?? `Could not connect to ${project.name}`);
+            return;
+          }
+          setWorkspaceError(null);
+          setActiveProjectId(projectId);
+          setWorkspaceRoot(state.location?.kind === "remote" ? state.location.root : state.label);
+        } catch (err) {
+          setWorkspaceError(err instanceof Error ? err.message : String(err));
+        }
         return;
       }
       const root = project.root;
       if (root) {
-        await window.deyin.workspace.setRoot(root);
-        setWorkspaceRoot(root);
+        try {
+          await window.deyin.workspace.setRoot(root);
+          setWorkspaceError(null);
+          setActiveProjectId(projectId);
+          setWorkspaceRoot(root);
+        } catch (err) {
+          setWorkspaceError(err instanceof Error ? err.message : String(err));
+        }
+      } else {
+        setWorkspaceError(null);
+        setActiveProjectId(projectId);
       }
     },
     [projects],
@@ -1279,9 +1304,29 @@ export function App() {
       if (activeProjectId === projectId) {
         const next = remaining[0] ?? null;
         setActiveProjectId(next?.id ?? null);
-        const nextRoot = next?.root ?? null;
-        await window.deyin.workspace.setRoot(nextRoot);
-        setWorkspaceRoot(nextRoot);
+        const nextLoc = next ? projectLocation(next) : null;
+        if (nextLoc?.kind === "remote") {
+          try {
+            const state = await window.deyin.workspace.connectRemote(nextLoc.hostId, nextLoc.root);
+            setWorkspaceState(state);
+            setWorkspaceRoot(
+              state.connected ? (state.location?.kind === "remote" ? state.location.root : state.label) : null,
+            );
+          } catch (err) {
+            setWorkspaceError(err instanceof Error ? err.message : String(err));
+            setWorkspaceRoot(null);
+          }
+        } else {
+          const nextRoot = next?.root ?? null;
+          try {
+            await window.deyin.workspace.setRoot(nextRoot);
+            setWorkspaceError(null);
+            setWorkspaceRoot(nextRoot);
+          } catch (err) {
+            setWorkspaceError(err instanceof Error ? err.message : String(err));
+            setWorkspaceRoot(null);
+          }
+        }
       }
     },
     [projects, activeProjectId, activeThreadId],
@@ -1780,7 +1825,9 @@ export function App() {
         if (root) {
           const location: WorkspaceLocation = { kind: "local", root };
           createdProject = ensureFolderProject(location, root);
+          setActiveProjectId(createdProject.id);
           setWorkspaceRoot(root);
+          markOnboard("workspaceOpened");
         }
       }
       const effectiveMode = modeOverride ?? composerMode;
@@ -4041,9 +4088,22 @@ const continueFromStepLimit = useCallback(() => {
         onBack={threadHistory.back}
         onForward={threadHistory.forward}
       />
-      {workspaceState?.connectionState === "error" && workspaceState.error ? (
+      {(workspaceError || (workspaceState?.connectionState === "error" && workspaceState.error)) ? (
         <div className="update-banner update-banner--error" role="alert">
-          {workspaceState.error}
+          <span>{workspaceError ?? workspaceState?.error}</span>
+          <button
+            type="button"
+            className="iconbtn iconbtn--sm"
+            aria-label="Dismiss error"
+            onClick={() => {
+              setWorkspaceError(null);
+              if (workspaceState?.connectionState === "error") {
+                setWorkspaceState((cur) => (cur ? { ...cur, error: undefined, connectionState: cur.connected ? "connected" : "disconnected" } : cur));
+              }
+            }}
+          >
+            <Icon name="x" size={12} />
+          </button>
         </div>
       ) : null}
 
@@ -4405,6 +4465,10 @@ const continueFromStepLimit = useCallback(() => {
             setGithubAuth(state);
           }}
           githubListRepos={(query) => window.deyin.github!.listRepos(query)}
+          onOpenSshSettings={() => {
+            setSettingsPage("sshHosts");
+            setView("settings");
+          }}
         />
       )}
 

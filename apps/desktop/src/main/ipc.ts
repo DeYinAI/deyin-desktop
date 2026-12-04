@@ -666,9 +666,9 @@ export function registerIpc(opts: RegisterOptions): IpcServices {
   };
 
   /* Workspace root changes fan out to the index, capability scanner, and renderer. */
-  const applyWorkspaceRoot = (root: string | null): void => {
+  const applyWorkspaceRoot = async (root: string | null): Promise<void> => {
     if (!root) {
-      void workspaceService.disconnect().then(broadcastLocation);
+      const state = await workspaceService.disconnect();
       opts.setWorkspaceRoot(null);
       projects.set({ workspaceRoot: null });
       capabilities.invalidate();
@@ -676,18 +676,18 @@ export function registerIpc(opts: RegisterOptions): IpcServices {
       gitWatcher.watch(null);
       broadcast(CH.workspaceRootChanged, null);
       broadcast(CH.gitChanged, undefined);
+      broadcastLocation(state);
       return;
     }
-    void workspaceService.setLocal(root).then((state) => {
-      opts.setWorkspaceRoot(root);
-      projects.set({ workspaceRoot: root });
-      capabilities.invalidate();
-      void index.setRoot(root);
-      gitWatcher.watch(root);
-      broadcast(CH.workspaceRootChanged, root);
-      broadcast(CH.gitChanged, undefined);
-      broadcastLocation(state);
-    });
+    const state = await workspaceService.setLocal(root);
+    opts.setWorkspaceRoot(root);
+    projects.set({ workspaceRoot: root });
+    capabilities.invalidate();
+    void index.setRoot(root);
+    gitWatcher.watch(root);
+    broadcast(CH.workspaceRootChanged, root);
+    broadcast(CH.gitChanged, undefined);
+    broadcastLocation(state);
   };
   // Restore the last workspace folder so terminals/files land where the user
   // left off; the renderer re-reads the project state via projectsGet.
@@ -695,19 +695,35 @@ export function registerIpc(opts: RegisterOptions): IpcServices {
   const activeProject = projects.get().projects.find((p) => p.id === projects.get().activeProjectId);
   const restoredLoc = activeProject ? projectLocation(activeProject) : null;
   if (restoredLoc?.kind === "remote") {
-    void workspaceService.connectRemote(restoredLoc.hostId, restoredLoc.root).then((state) => {
-      const execRoot = state.location?.kind === "remote" ? state.location.root : state.label;
-      opts.setWorkspaceRoot(execRoot);
-      broadcastLocation(state);
-    });
+    void workspaceService
+      .connectRemote(restoredLoc.hostId, restoredLoc.root)
+      .then((state) => {
+        if (state.connected && state.location?.kind === "remote") {
+          opts.setWorkspaceRoot(state.location.root);
+        }
+        broadcastLocation(state);
+      })
+      .catch((err) => {
+        console.warn("[workspace] failed to restore remote workspace:", err instanceof Error ? err.message : String(err));
+      });
   } else if (restored) {
-    void workspaceService.setLocal(restored).then((state) => {
-      opts.setWorkspaceRoot(restored);
-      broadcastLocation(state);
-    });
+    void workspaceService
+      .setLocal(restored)
+      .then((state) => {
+        opts.setWorkspaceRoot(restored);
+        void index.setRoot(restored);
+        gitWatcher.watch(restored);
+        broadcastLocation(state);
+      })
+      .catch((err) => {
+        console.warn("[workspace] failed to restore local workspace:", err instanceof Error ? err.message : String(err));
+        opts.setWorkspaceRoot(null);
+        projects.set({ workspaceRoot: null });
+      });
+  } else {
+    void index.setRoot(null);
+    gitWatcher.watch(null);
   }
-  void index.setRoot(restoredLoc?.kind === "remote" ? null : restored);
-  gitWatcher.watch(restoredLoc?.kind === "remote" ? null : restored);
 
   ipcMain.handle(CH.bootstrap, async (): Promise<Bootstrap> => {
     return {
@@ -832,7 +848,7 @@ export function registerIpc(opts: RegisterOptions): IpcServices {
     });
     if (result.canceled || result.filePaths.length === 0) return null;
     const root = result.filePaths[0]!;
-    applyWorkspaceRoot(root);
+    await applyWorkspaceRoot(root);
     return root;
   });
   ipcMain.handle(CH.workspaceListDirectory, (_e, dir: string) => workspaceService.listLocalDirectory(dir));
@@ -862,8 +878,8 @@ export function registerIpc(opts: RegisterOptions): IpcServices {
     broadcastLocation(state);
     return state;
   });
-  ipcMain.handle(CH.workspaceSetRoot, (_e, root: string | null) => {
-    applyWorkspaceRoot(root);
+  ipcMain.handle(CH.workspaceSetRoot, async (_e, root: string | null) => {
+    await applyWorkspaceRoot(root);
   });
   ipcMain.handle(CH.workspaceGetRoot, () => opts.getWorkspaceRoot());
 

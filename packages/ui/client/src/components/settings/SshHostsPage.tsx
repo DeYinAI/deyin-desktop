@@ -221,6 +221,8 @@ function SshHostsEditor({ api: sshApi }: { api: SshApi }) {
           : result.message,
       });
       if (result.ok) setHosts(await sshApi.list());
+    } catch (err) {
+      setTestMessage({ tone: "bad", text: err instanceof Error ? err.message : String(err) });
     } finally {
       setTesting(false);
     }

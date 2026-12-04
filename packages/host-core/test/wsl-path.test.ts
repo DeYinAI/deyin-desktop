@@ -19,6 +19,7 @@ test("toWslPath maps Windows drives onto /mnt", () => {
  assert.equal(toWslPath("C:\\Users\\User\\proj"), "/mnt/c/Users/User/proj");
  assert.equal(toWslPath("D:/data"), "/mnt/d/data");
  assert.equal(toWslPath("C:\\"), "/mnt/c");
+ assert.equal(toWslPath("C:"), "/mnt/c");
 });
 
 test("fromWslPath maps /mnt drives and Linux paths onto Windows hosts", () => {

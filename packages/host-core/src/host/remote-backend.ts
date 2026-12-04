@@ -142,12 +142,7 @@ export class RemoteHostBackend implements HostBackend {
 /** List a remote directory for the SSH folder picker (outside workspace root). */
 export async function listRemoteDirectory(sftp: SftpLike, dir: string): Promise<DirectoryEntry[]> {
   const target = normalizeRemotePath(dir || "/");
-  let entries;
-  try {
-    entries = await sftpReaddir(sftp, target);
-  } catch {
-    return [];
-  }
+  const entries = await sftpReaddir(sftp, target);
   return entries
     .filter((e) => e.attrs.isDirectory())
     .map((e) => ({

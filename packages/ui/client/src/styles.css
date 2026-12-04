@@ -6934,6 +6934,8 @@ select:disabled {
   min-width: 0;
 }
 .searchbox__title {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -6968,8 +6970,18 @@ select:disabled {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   padding: 0 0 8px;
+}
+.folder-browser__crumb-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.folder-browser__sep {
+  color: var(--color-text-faint);
+  font-size: 11px;
+  user-select: none;
 }
 .folder-browser__crumb {
   background: none;
@@ -6977,7 +6989,7 @@ select:disabled {
   color: var(--color-text-muted);
   font-size: 12px;
   cursor: pointer;
-  padding: 2px 6px;
+  padding: 2px 5px;
   border-radius: 4px;
 }
 .folder-browser__crumb:hover {
@@ -6985,7 +6997,36 @@ select:disabled {
   background: var(--color-surface-hover);
 }
 .folder-browser__filter {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   padding: 0 0 10px;
+}
+.folder-browser__filter .repo-form__input {
+  flex: 1;
+  min-width: 0;
+}
+.folder-browser__hidden-toggle {
+  flex: none;
+  height: 32px;
+  padding: 0 9px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-text-faint);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.folder-browser__hidden-toggle:hover {
+  background: var(--ui-hover);
+  color: var(--color-text);
+}
+.folder-browser__hidden-toggle--on {
+  background: var(--ui-active);
+  color: var(--color-text);
+  border-color: var(--color-border-strong);
 }
 .folder-browser__list {
   max-height: 280px;

@@ -38,12 +38,12 @@ export interface ProjectPickerProps {
   sshBrowse: (hostId: string, path: string) => Promise<import("@deyin/contract").DirectoryEntry[]>;
   githubConnect?: () => Promise<void>;
   githubListRepos?: (query?: string) => Promise<GitHubRepoEntry[]>;
+  onOpenSshSettings?: () => void;
 }
 
 export function ProjectPicker(props: ProjectPickerProps) {
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
-  const [useExistingOpen, setUseExistingOpen] = useState(false);
   const [folderBrowser, setFolderBrowser] = useState<{ path: string; env?: string } | null>(null);
   const [cloneOpen, setCloneOpen] = useState(false);
   const [sshOpen, setSshOpen] = useState(false);
@@ -177,57 +177,17 @@ export function ProjectPicker(props: ProjectPickerProps) {
                       <Icon name="chevronRight" size={11} />
                     </button>
                   ))}
+                  <button type="button" className="searchbox__row" onClick={() => setSshOpen(true)}>
+                    <Icon name="server" size={13} />
+                    <span className="searchbox__title">Connect via SSH…</span>
+                    <Icon name="chevronRight" size={11} />
+                  </button>
                   <button type="button" className="searchbox__row" onClick={() => setCloneOpen(true)}>
                     <Icon name="gitBranch" size={13} />
                     <span className="searchbox__title">Clone repository…</span>
+                    <Icon name="chevronRight" size={11} />
                   </button>
                 </>
-              )}
-              {props.platform === "desktop" && (
-                <div className="project-picker__footer">
-                  <div
-                    className="menu"
-                    onMouseEnter={() => setUseExistingOpen(true)}
-                    onMouseLeave={() => setUseExistingOpen(false)}
-                  >
-                    <button type="button" className="searchbox__row">
-                      <Icon name="folder" size={13} />
-                      <span className="searchbox__title">Use Existing…</span>
-                      <Icon name="chevronRight" size={11} />
-                    </button>
-                    {useExistingOpen && (
-                      <div className="menu__panel menu__panel--anchored project-picker__flyout">
-                        <button type="button" className="menu__item" onClick={() => openLocalBrowser()}>
-                          Open Folder
-                        </button>
-                        <button type="button" className="menu__item" onClick={() => setCloneOpen(true)}>
-                          Clone Repository
-                        </button>
-                        <button type="button" className="menu__item" onClick={() => setSshOpen(true)}>
-                          Connect via SSH
-                        </button>
-                        {(props.wslDistros ?? []).map((distro) => (
-                          <button
-                            key={distro}
-                            type="button"
-                            className="menu__item"
-                            onClick={() => openLocalBrowser(wslBrowseRoot(distro), distro)}
-                          >
-                            WSL · {distro}
-                          </button>
-                        ))}
-                        {githubAvailable && (
-                          <>
-                            <div className="menu__sep" />
-                            <button type="button" className="menu__item" onClick={() => setGithubOpen(true)}>
-                              GitHub
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                </div>
               )}
             </div>
           </div>
@@ -265,6 +225,15 @@ export function ProjectPicker(props: ProjectPickerProps) {
         hosts={props.sshHosts ?? []}
         browse={props.sshBrowse}
         onClose={() => setSshOpen(false)}
+        onOpenSshSettings={
+          props.onOpenSshSettings
+            ? () => {
+                setSshOpen(false);
+                props.onClose();
+                props.onOpenSshSettings?.();
+              }
+            : undefined
+        }
         onConnect={async (hostId, remotePath) => {
           await props.onAction({ type: "connect-remote", hostId, remotePath });
           setSshOpen(false);

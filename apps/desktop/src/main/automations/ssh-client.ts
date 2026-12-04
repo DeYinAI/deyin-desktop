@@ -89,17 +89,43 @@ export function connectSsh(opts: SshConnectOptions): Promise<SshSession> {
   });
 }
 
-export function execCommand(client: Client, command: string): Promise<{ stdout: string; stderr: string; code: number }> {
+export function execCommand(
+  client: Client,
+  command: string,
+  timeoutMs = 30_000,
+): Promise<{ stdout: string; stderr: string; code: number }> {
   return new Promise((resolve, reject) => {
+    let settled = false;
+    let timer: NodeJS.Timeout | null = null;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      fn();
+    };
+    if (timeoutMs > 0) {
+      timer = setTimeout(() => {
+        finish(() => reject(new Error(`SSH command timed out after ${Math.round(timeoutMs / 1000)}s.`)));
+      }, timeoutMs);
+    }
     client.exec(command, (err, stream) => {
       if (err) {
-        reject(err);
+        finish(() => reject(err));
+        return;
+      }
+      if (settled) {
+        try {
+          stream.close();
+        } catch {
+          // already closed
+        }
         return;
       }
       let stdout = "";
       let stderr = "";
       stream
-        .on("close", (code: number) => resolve({ stdout, stderr, code: code ?? 0 }))
+        .on("close", (code: number) => finish(() => resolve({ stdout, stderr, code: code ?? 0 })))
+        .on("error", (streamErr: Error) => finish(() => reject(streamErr)))
         .on("data", (chunk: Buffer) => {
           stdout += chunk.toString("utf8");
         });

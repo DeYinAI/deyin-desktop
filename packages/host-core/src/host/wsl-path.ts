@@ -9,7 +9,7 @@
 
 /** `\\wsl$\<distro>\...` (legacy) and `\\wsl.localhost\<distro>\...` (Win 11), accepting both backslashes and forward slashes. */
 export const WSL_UNC_RE = /^(?:\\\\|\/\/)wsl(?:\$|\.localhost)[\\/]([^\\/]+)(?:[\\/](.*))?$/i;
-const WIN_DRIVE_RE = /^([A-Za-z]):[\\/](.*)$/;
+const WIN_DRIVE_RE = /^([A-Za-z]):(?:[\\/](.*))?$/;
 const MNT_DRIVE_RE = /^\/mnt\/([a-zA-Z])(?:\/(.*))?$/;
 
 /** Distro name when `p` is a WSL UNC path, else null. */

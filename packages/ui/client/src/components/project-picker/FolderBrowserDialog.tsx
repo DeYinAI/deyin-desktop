@@ -19,6 +19,7 @@ export function FolderBrowserDialog(props: FolderBrowserDialogProps) {
   const [currentPath, setCurrentPath] = useState(initialPath);
   const [entries, setEntries] = useState<DirectoryEntry[]>([]);
   const [filter, setFilter] = useState("");
+  const [showHidden, setShowHidden] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
@@ -26,7 +27,7 @@ export function FolderBrowserDialog(props: FolderBrowserDialogProps) {
   const reqId = useRef(0);
 
   const load = useCallback(
-    async (path: string) => {
+    async (path: string, allowParentFallback = false) => {
       const id = ++reqId.current;
       setLoading(true);
       setError(null);
@@ -38,6 +39,19 @@ export function FolderBrowserDialog(props: FolderBrowserDialogProps) {
         setSelected(null);
       } catch (err) {
         if (id !== reqId.current) return;
+        const fallback = allowParentFallback ? parentPath(path) : null;
+        if (fallback && fallback !== path) {
+          try {
+            const rows = await listDirectory(fallback);
+            if (id !== reqId.current) return;
+            setEntries(rows);
+            setCurrentPath(fallback);
+            setSelected(null);
+            return;
+          } catch {
+            // surface original error below
+          }
+        }
         setError(err instanceof Error ? err.message : String(err));
         setEntries([]);
       } finally {
@@ -53,7 +67,7 @@ export function FolderBrowserDialog(props: FolderBrowserDialogProps) {
     if (!open) return;
     setFilter("");
     setSelected(null);
-    void load(initialPath);
+    void load(initialPath, true);
     inputRef.current?.focus();
   }, [open, initialPath, load]);
 
@@ -69,7 +83,11 @@ export function FolderBrowserDialog(props: FolderBrowserDialogProps) {
     return () => document.removeEventListener("keydown", esc);
   }, [open, onClose]);
 
-  const folders = useMemo(() => filterDirectoryEntries(entries, filter), [entries, filter]);
+  const folders = useMemo(() => {
+    const all = filterDirectoryEntries(entries, filter);
+    const includeHidden = showHidden || filter.trim().startsWith(".");
+    return includeHidden ? all : all.filter((e) => !e.name.startsWith("."));
+  }, [entries, filter, showHidden]);
   const crumbs = useMemo(() => breadcrumbSegments(currentPath), [currentPath]);
 
   if (!open) return null;
@@ -107,10 +125,13 @@ export function FolderBrowserDialog(props: FolderBrowserDialogProps) {
           {envLabel && <span className="hint"> · {envLabel}</span>}
         </div>
         <div className="folder-browser__crumbs">
-          {crumbs.map((c) => (
-            <button key={c.path} type="button" className="folder-browser__crumb" onClick={() => void load(c.path)}>
-              {c.label}
-            </button>
+          {crumbs.map((c, idx) => (
+            <span key={c.path} className="folder-browser__crumb-wrap">
+              {idx > 0 && <span className="folder-browser__sep" aria-hidden="true">/</span>}
+              <button type="button" className="folder-browser__crumb" onClick={() => void load(c.path)}>
+                {c.label}
+              </button>
+            </span>
           ))}
         </div>
         <div className="folder-browser__filter">
@@ -122,11 +143,21 @@ export function FolderBrowserDialog(props: FolderBrowserDialogProps) {
             onChange={(e) => setFilter(e.target.value)}
             onKeyDown={handleFilterKeyDown}
           />
+          <button
+            type="button"
+            className={`folder-browser__hidden-toggle${showHidden ? " folder-browser__hidden-toggle--on" : ""}`}
+            title="Show hidden dotfiles"
+            aria-pressed={showHidden}
+            onClick={() => setShowHidden((v) => !v)}
+          >
+            .*
+          </button>
         </div>
         <div className="folder-browser__list">
           {loading && <div className="menu__info">Loading…</div>}
           {!loading && parentPath(currentPath) && (
             <div
+              role="button"
               tabIndex={0}
               className="folder-browser__row"
               onClick={() => void load(parentPath(currentPath)!)}
@@ -144,6 +175,8 @@ export function FolderBrowserDialog(props: FolderBrowserDialogProps) {
             folders.map((entry) => (
               <div
                 key={entry.path}
+                role="button"
+                aria-selected={selected === entry.path}
                 tabIndex={0}
                 className={`folder-browser__row${selected === entry.path ? " folder-browser__row--active" : ""}`}
                 onClick={() => setSelected(entry.path)}

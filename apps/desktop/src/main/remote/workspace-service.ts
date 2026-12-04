@@ -39,9 +39,19 @@ export class WorkspaceService {
   private remoteGit: RemoteGitService | null = null;
   private state: WorkspaceState = emptyState();
   private poolRelease: (() => void) | null = null;
-  private readonly pool = new SshConnectionPool();
+  private readonly pool: SshConnectionPool;
+  private readonly execFn: (client: import("ssh2").Client, command: string, timeoutMs?: number) => Promise<{ stdout: string; stderr: string; code: number }>;
 
-  constructor(private readonly sshHosts: SshHostsStore) {}
+  constructor(
+    private readonly sshHosts: SshHostsStore,
+    opts?: {
+      pool?: SshConnectionPool;
+      execFn?: (client: import("ssh2").Client, command: string, timeoutMs?: number) => Promise<{ stdout: string; stderr: string; code: number }>;
+    },
+  ) {
+    this.pool = opts?.pool ?? new SshConnectionPool();
+    this.execFn = opts?.execFn ?? execCommand;
+  }
 
   getRemoteGit(): RemoteGitService | null {
     return this.remoteGit;
@@ -75,11 +85,12 @@ export class WorkspaceService {
   }
 
   async setLocal(root: string): Promise<WorkspaceState> {
+    const loc: WorkspaceLocation = { kind: "local", root };
+    const nextBackend = new LocalHostBackend(root);
+    await nextBackend.connect();
     await this.teardownRemote();
     this.remoteGit = null;
-    const loc: WorkspaceLocation = { kind: "local", root };
-    this.backend = new LocalHostBackend(root);
-    await this.backend.connect();
+    this.backend = nextBackend;
     return this.setState({
       location: loc,
       connected: true,
@@ -90,48 +101,56 @@ export class WorkspaceService {
   }
 
   async connectRemote(hostId: string, remotePath: string, hostLabel?: string): Promise<WorkspaceState> {
-    await this.teardownRemote();
-    this.setState({ connectionState: "connecting", error: undefined });
+    const resolvedLabel = hostLabel ?? this.sshHosts.get(hostId)?.label ?? this.sshHosts.get(hostId)?.host;
+    let acquired: { client: import("ssh2").Client; sftp: import("ssh2").SFTPWrapper; release: () => void } | null = null;
     try {
-      const { client, sftp, release } = await this.pool.acquire({ hostId, hosts: this.sshHosts });
-      this.poolRelease = release;
-      const exec = (command: string) => execCommand(client, command);
+      acquired = await this.pool.acquire({ hostId, hosts: this.sshHosts });
+      const { client, sftp, release } = acquired;
+      const exec = (command: string) => this.execFn(client, command);
+      let targetPath = remotePath;
+      if (targetPath === "~" || targetPath.startsWith("~/")) {
+        const homeRes = await exec('printf "%s" "$HOME"');
+        const remoteHome = homeRes.stdout.trim();
+        if (remoteHome.startsWith("/")) {
+          targetPath = targetPath === "~" ? remoteHome : `${remoteHome}${targetPath.slice(1)}`;
+        }
+      }
       const backend = new RemoteHostBackend(
         hostId,
-        remotePath,
+        targetPath,
         sftp,
         exec,
         false,
-        hostLabel ? `${hostLabel}:${remotePath}` : undefined,
+        resolvedLabel ? `${resolvedLabel}:${targetPath}` : undefined,
       );
       await backend.connect();
+
+      // Swap cleanly only after the new remote workspace is verified reachable.
+      // Release ONLY the old lease (never force-disconnect the hostId), so switching
+      // to another folder on the same SSH host decrements refs 2->1 and keeps the
+      // shared connection alive, while switching hosts drops the old host 1->0 and closes it.
+      await this.teardownRemote();
+      this.poolRelease = release;
       this.backend = backend;
-      this.remoteGit = new RemoteGitService(exec, remotePath);
+      this.remoteGit = new RemoteGitService(exec, backend.location.root);
       const loc = backend.location;
       return this.setState({
         location: loc,
         connected: true,
         connectionState: "connected",
-        label: labelFor(loc, hostLabel),
+        label: labelFor(loc, resolvedLabel),
         error: undefined,
       });
     } catch (err) {
-      if (this.poolRelease) {
-        this.poolRelease();
-        this.poolRelease = null;
+      if (acquired) {
+        acquired.release();
       }
-      if (this.state.location?.kind === "remote") {
-        this.pool.disconnect(this.state.location.hostId);
-      }
-      this.backend = null;
-      this.remoteGit = null;
-      return this.setState({
-        location: null,
+      return {
+        ...this.state,
         connected: false,
         connectionState: "error",
-        label: "",
         error: err instanceof Error ? err.message : String(err),
-      });
+      };
     }
   }
 
@@ -147,9 +166,6 @@ export class WorkspaceService {
       this.poolRelease();
       this.poolRelease = null;
     }
-    if (this.state.location?.kind === "remote") {
-      this.pool.disconnect(this.state.location.hostId);
-    }
     await this.backend?.disconnect();
   }
 
@@ -159,9 +175,19 @@ export class WorkspaceService {
   }
 
   async listRemoteDirectory(hostId: string, dir: string) {
-    const { sftp, release } = await this.pool.acquire({ hostId, hosts: this.sshHosts });
+    const { client, sftp, release } = await this.pool.acquire({ hostId, hosts: this.sshHosts });
     try {
-      return await listRemoteDirectory(sftp, dir);
+      let target = dir;
+      if (!target || target === "~" || target.startsWith("~/")) {
+        const res = await this.execFn(client, 'printf "%s" "$HOME"', 10_000).catch(() => null);
+        const home = res?.stdout.trim();
+        if (home && home.startsWith("/")) {
+          target = !target || target === "~" ? home : `${home}${target.slice(1)}`;
+        } else {
+          target = "/home";
+        }
+      }
+      return await listRemoteDirectory(sftp, target);
     } finally {
       release();
     }
