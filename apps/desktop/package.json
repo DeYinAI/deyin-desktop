@@ -27,7 +27,6 @@
     "@modelcontextprotocol/client": "^2.4.0",
     "croner": "^10.0.1",
     "electron-updater": "^6.8.9",
-    "playwright-core": "^1.49.0",
     "ssh2": "^1.17.0",
     "ws": "^8.21.3"
   },
@@ -58,6 +57,7 @@
     "electron": "^43.8.11",
     "electron-builder": "^26.18.1",
     "electron-vite": "^5.0.0",
+    "playwright-core": "^1.49.0",
     "tsx": "^4.19.2",
     "typescript": "^5.6.3",
     "vite": "^6.4.6"
