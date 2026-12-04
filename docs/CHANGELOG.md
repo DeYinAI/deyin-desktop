@@ -3,7 +3,89 @@
 All notable **public** releases of Deyin are documented here.
 
 > **Note on Versioning History:**
-> Prior to the official public open-source release on August 23, 2026, the codebase used internal pre-release milestone tags (`v0.x` and `v2.0.0`–`v2.1.10` private beta builds). For the public launch, versioning was formally reset to **v1.0.0** to establish a clean, standard Semantic Versioning baseline. All public production releases follow the continuous `v1.0.x` release line (`v1.0.0` → `v1.0.38`). Pre-v1 beta notes are archived at the bottom of this document and under [`docs/archive/`](./archive/).
+> Prior to the official public open-source release on August 23, 2026, the codebase used internal pre-release milestone tags (`v0.x` and `v2.0.0`–`v2.1.10` private beta builds). For the public launch, versioning was formally reset to **v1.0.0** to establish a clean, standard Semantic Versioning baseline. All public production releases follow the continuous `v1.0.x` release line (`v1.0.0` → `v1.0.39`). Pre-v1 beta notes are archived at the bottom of this document and under [`docs/archive/`](./archive/).
+
+## 1.0.39 — 2026-12-04
+
+### Highlights
+
+- **New Models Show Up Sooner:** The model list was cached for a week. It is now rechecked in the
+  background every 15 minutes, and the recheck covers the Openference catalog and each enabled custom
+  provider you have a key for. The next time the list is read, such as opening the model picker, shows
+  what the recheck found, and a new refresh button next to the picker's search checks now. A failed or
+  offline request used to replace the list with a small default set; it now keeps the last good one.
+  Catalogs in more shapes are read (a bare list, or `models` or `data` arrays, including Anthropic-style),
+  embeddings, speech and reranker models are left out of the chat list, and a custom provider's model no
+  longer borrows the context window of an Openference model that happens to share its id.
+- **Commands Come Back Cleanly On Windows And WSL2:** The agent runs commands in a shell it keeps open
+  and marks where each one starts and ends. Those markers used a PowerShell 7 escape that Windows
+  PowerShell 5.1 does not recognise, so on 5.1 a command's end could go undetected until the timeout.
+  The markers now work on both. Escape sequences split across output chunks are held back until whole,
+  so stray `ESC[` fragments no longer reach the model. Commands run with pagers turned off, in WSL as
+  well, so `git log` returns instead of waiting on `less`. PowerShell 7 installed from the Store or
+  elsewhere on `PATH` is found, so a PC that has it no longer falls back to PowerShell 5.1, which has no
+  `&&`. A WSL project's Python virtual environment is activated inside the distro.
+- **Large Output Stops Eating Memory:** A command that prints a lot no longer grows the app's memory with
+  it. The first 32K and the last 64K characters stay in memory and the rest goes to a private temporary
+  file, whose path is quoted in the output. A background process that keeps a command's output open can
+  no longer hang the Bash tool; it returns two seconds after the command itself exits.
+- **Opening Folders And Connecting Over SSH:**
+  - The project picker lists **On This PC**, each WSL distro, **Connect via SSH…**, **Clone repository…**
+    and Cloud as ordinary rows. They used to hide inside a "Use Existing…" menu that opened on hover.
+  - The folder browser has a `.*` switch for hidden folders (typing `.` in the filter shows them too),
+    and opens the parent folder if the one you last used no longer exists.
+  - SSH browsing starts in the remote home directory instead of a hard-coded `/home`, and `~` works in a
+    remote path. Switching to another folder on the same host reuses the connection. A connection that
+    fails leaves your current workspace open and shows the reason in a banner you can dismiss, and an
+    SSH command that stops responding times out after 30 seconds instead of waiting forever. With no SSH
+    host set up, the dialog says so and offers to open the SSH settings.
+  - A folder that was deleted, is not a folder or cannot be read gives a clear error instead of an empty
+    file tree, and a project is selected only after its folder has actually opened.
+- **The Right Panel On One Scale:** Files, Git, Browser, Terminal, Plan, Security, Agent, Pipeline and the
+  Start page share one text size, line height and side inset, so switching tabs no longer makes the text
+  jump. With many tabs open, the tab row collapses to icons instead of drawing tabs on top of each
+  other, and it widens again when the panel is made larger.
+
+### Fixed
+
+- A run that reached its step limit could spend its last step starting another tool call. The last step
+  now offers no tools, so the model writes its summary.
+- The file viewer drew a scrollbar down its right edge on every file and gave 10 pixels of width to it.
+  The code block no longer overflows its viewer.
+- The Security tab was missing the lines under its toolbar and last-scan row, and its count was as bright
+  as the title: both rules named colours that do not exist. Preview's empty message sat in the corner
+  instead of the centre.
+- Tab badges and counts were drawn at 9.5 to 10px and several labels at half-pixel sizes such as 12.5px.
+  The panel now uses 13px for text, 11px for labels and 12px for logs.
+- Relative paths with `..` are collapsed on Windows and WSL network paths, and a bare drive letter such as
+  `C:` is treated as a Windows path.
+- A model whose catalog lists `reasoning` among its supported parameters now counts as a reasoning model.
+- On the web app, a local provider with no key showed as not connected, and every browser session left
+  its sandbox folder behind in the temp directory. Both are fixed.
+- **Test** on the SSH hosts settings page showed nothing when the test threw an error.
+- The sidebar filter no longer overflows its column, the sidebar and Settings no longer scroll sideways,
+  and the app and Settings follow the window's current height.
+- The desktop app logged every renderer console message. It now logs warnings and errors only (all of
+  them in development builds).
+
+### Changed
+
+- `playwright-core`, which only an end-to-end script references, is a development dependency of the
+  desktop app again.
+- Message rows and markdown in a conversation are skipped when their input has not changed. The
+  performance report was regenerated: loading a 1000-turn conversation measures 0.2ms (was 2.0ms).
+
+### Honest about limits
+
+- The Windows and WSL2 fixes were checked by unit tests on the generated commands and in the app on
+  Linux, not on a Windows PC. The SSH fixes were checked against a stand-in SSH server, not a real host.
+- The model list is rechecked every 15 minutes while the app is open, and a new model appears the next
+  time the list is read after that, not the instant it is published.
+- The panel's code and terminal font size (12px by default) and its default width are unchanged; both
+  are settings.
+- Still open: the review banner, the goal card, two composer warnings and a chip's remove button in the
+  conversation name colours that do not exist, so they draw without their intended frame, background or
+  muted colour.
 
 ## 1.0.38 — 2026-12-02
 
